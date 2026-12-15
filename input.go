@@ -1,0 +1,113 @@
+package main
+
+// Physical PC set-1 scan codes to USB HID Keyboard/Keypad usage IDs.
+// Text composition and keyboard layout stay on the receiving OS.
+var normal = [128]byte{
+	1: 41, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 45, 46, 42, 43,
+	20, 26, 8, 21, 23, 28, 24, 12, 18, 19, 47, 48, 40, 224,
+	4, 22, 7, 9, 10, 11, 13, 14, 15, 51, 52, 53, 225, 49,
+	29, 27, 6, 25, 5, 17, 16, 54, 55, 56, 229, 85, 226, 44, 57,
+	58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 83, 71, 95, 96, 97, 86, 92, 93, 94, 87, 89, 90, 91, 98, 99,
+	86: 100, 68, 69,
+}
+var extended = [128]byte{28: 88, 29: 228, 53: 84, 55: 70, 56: 230, 71: 74, 72: 82, 73: 75, 75: 80, 77: 79, 79: 77, 80: 81, 81: 78, 82: 73, 83: 76, 91: 227, 92: 231, 93: 101}
+
+type inputs struct {
+	keys          [116]bool
+	mods, buttons byte
+	wheel, pan    int
+}
+
+func (i *inputs) key(code, flags uint16) (frame, bool) {
+	if code >= 128 || flags&4 != 0 {
+		return frame{}, false
+	}
+	k := normal[code]
+	if flags&2 != 0 {
+		k = extended[code]
+	}
+	if k == 0 {
+		return frame{}, false
+	}
+	down := flags&1 == 0
+	if k >= 224 {
+		m := byte(1 << (k - 224))
+		if down {
+			i.mods |= m
+		} else {
+			i.mods &^= m
+		}
+	} else {
+		i.keys[k] = down
+	}
+	return i.keyboardReport(), true
+}
+
+func (i *inputs) keyboardReport() frame {
+	p := frame{keyboard, i.mods, 0}
+	n := 3
+	for k, on := range i.keys {
+		if on {
+			if n >= len(p) {
+				return frame{keyboard, i.mods, 0, 1, 1, 1, 1, 1, 1}
+			}
+			p[n] = byte(k)
+			n++
+		}
+	}
+	return p
+}
+func (i *inputs) move(x, y int, flags uint16, delta int) frame {
+	for b := 0; b < 5; b++ {
+		if flags&(1<<(2*b)) != 0 {
+			i.buttons |= 1 << b
+		}
+		if flags&(2<<(2*b)) != 0 {
+			i.buttons &^= 1 << b
+		}
+	}
+	if flags&0x400 != 0 {
+		i.wheel += delta
+	}
+	if flags&0x800 != 0 {
+		i.pan += delta
+	}
+	w, h := min(127, max(-127, i.wheel/120)), min(127, max(-127, i.pan/120))
+	i.wheel -= 120 * w
+	i.pan -= 120 * h
+	p := frame{mouse, i.buttons}
+	le.PutUint16(p[2:], uint16(min(32767, max(-32767, x))))
+	le.PutUint16(p[4:], uint16(min(32767, max(-32767, y))))
+	p[6] = byte(w)
+	p[7] = byte(h)
+	return p
+}
+
+// F12 is handled locally; neither the press nor the release goes to the Mac.
+func (i *inputs) remoteKey(scan, flags uint16) (frame, bool) {
+	if scan == 88 {
+		return frame{leave}, flags&1 == 0
+	}
+	return i.key(scan, flags)
+}
+func crossesLeft(armed *bool, column int32, dx int) bool {
+	if column > 8 {
+		*armed = true
+	}
+	if *armed && column == 0 && dx < 0 {
+		*armed = false
+		return true
+	}
+	return false
+}
+
+// Both edges include the first and last display row. Round at each conversion
+// so horizontal trips between different screen sizes don't drift upward.
+func edgeRatio(row, height int) int {
+	last := max(1, height-1)
+	return (min(last, max(0, row))*65535 + last/2) / last
+}
+
+func edgeRow(ratio, height int) int {
+	return (min(65535, max(0, ratio))*max(0, height-1) + 32767) / 65535
+}

@@ -1,0 +1,80 @@
+//go:build flow
+
+package main
+
+import (
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestPanel(t *testing.T) {
+	views := map[string]panelState{
+		"nearby": {Name: "MacBook Pro", IP: "192.168.1.26", Count: 1},
+		"pair":   {Name: "MacBook Pro", Pin: "87251694", Waiting: true, Status: "仅在两端数字完全一致时确认。配对后，打开应用将自动重连。"},
+		"dark":   {Dark: true, Name: "MacBook Pro", IP: "192.168.1.26", Connected: true, Trusted: true, Clip: clipActive, Status: "向左移出 Windows 屏幕进入 Mac，向右移回即可返回。"},
+		"manual": {Manual: true, Paused: true, Status: "在 Mac 的接收窗口中查看本机 IPv4，只需在这里输入一次。"},
+		"search": {Scanning: true},
+	}
+	for name, v := range views {
+		for _, dpi := range []int{96, 120, 144, 192} {
+			c := layout(v, dpi)
+			ids := map[int]bool{}
+			for _, a := range c.Buttons {
+				if ids[a.ID] || a.X < 0 || a.Y < 0 || a.X+a.W > panelWidth || a.Y+a.H > panelHeight {
+					t.Fatal(name, dpi, a)
+				}
+				ids[a.ID] = true
+				for _, other := range c.Buttons {
+					if a.ID != other.ID && a.X < other.X+other.W && a.X+a.W > other.X && a.Y < other.Y+other.H && a.Y+a.H > other.Y {
+						t.Fatal("overlap", name, a, other)
+					}
+				}
+				child := button(v, a, dpi, false, false, false)
+				x, y := (a.X*dpi+48)/96, (a.Y*dpi+48)/96
+				for j := 0; j < child.H; j++ {
+					copy(c.Pixels[(y+j)*c.W+x:], child.Pixels[j*child.W:(j+1)*child.W])
+				}
+				for _, word := range child.Words {
+					word.X += a.X
+					word.Y += a.Y
+					c.Words = append(c.Words, word)
+				}
+			}
+			if !ids[primaryID] || !ids[clipID] || ids[forgetID] != v.Trusted {
+				t.Fatal(name, "missing control")
+			}
+			if root := os.Getenv("TWINFLOW_PREVIEW_DIR"); root != "" && dpi == 192 {
+				bg := image.NewRGBA(image.Rect(0, 0, c.W, c.H))
+				for i, col := range c.Pixels {
+					bg.SetRGBA(i%c.W, i/c.W, color.RGBA{byte(col >> 16), byte(col >> 8), byte(col), 255})
+				}
+				file, e := os.Create(filepath.Join(root, name+".png"))
+				if e != nil {
+					t.Fatal(e)
+				}
+				if e = png.Encode(file, bg); e != nil {
+					t.Fatal(e)
+				}
+				file.Close()
+				raw, _ := json.Marshal(c.Words)
+				if e = os.WriteFile(filepath.Join(root, name+".json"), raw, 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
+		}
+	}
+}
+
+func TestSmallDisplay(t *testing.T) {
+	for _, v := range [][3]int{{192, 1920, 936}, {144, 1366, 670}, {120, 1024, 660}, {96, 800, 517}} {
+		d := fitDPI(v[0], v[1], v[2])
+		if d > v[0] || panelWidth*d/96 > v[1] || panelHeight*d/96 > v[2] {
+			t.Fatal(v, d)
+		}
+	}
+}

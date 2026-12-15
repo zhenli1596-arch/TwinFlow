@@ -1,0 +1,32 @@
+.DS_Store
+/dist/
+/TwinFlow
+/TwinHID
+*.exe
+*.app/
+*.dSYM/
+*.syso
+*.test
+*.prof
+__pycache__/
+*.py[cod]
+.env
+.env.*
+.codex/
+.agents/
+.idea/
+.vscode/
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.pem
+*.key
+pair-*.dat
+.pair-*
+
+# Keep local project history, account notes and machine details off GitHub.
+/PROJECT_BACKGROUND.md
+/项目背景.md
+
+# Local release signing material. Never ship or commit.
+/.twinflow-signing/

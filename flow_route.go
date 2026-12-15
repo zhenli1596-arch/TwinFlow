@@ -1,0 +1,117 @@
+//go:build flow
+
+package main
+
+// Remote control is a short-lived part of a paired connection. A hidden
+// settings panel is fine; the separate active-control indicator is required.
+type handoffState struct {
+	paired, connected, paused, unavailable, menu bool
+}
+
+func (s handoffState) allowed() bool {
+	return s.paired && s.connected && !s.paused && !s.unavailable && !s.menu
+}
+
+type trayAction int
+
+const (
+	trayIgnore trayAction = iota
+	trayShow
+	trayPopup
+)
+
+// Version 4 puts the icon ID in HIWORD(lParam), legacy shells in wParam.
+// Only handle one notification per gesture.
+func trayGesture(modern bool, w, l uintptr) trayAction {
+	event := l & 0xffff
+	if modern {
+		if l>>16 != 1 {
+			return trayIgnore
+		}
+		switch event {
+		case 0x400, 0x401: // NIN_SELECT, NIN_KEYSELECT
+			return trayShow
+		case 0x7b: // WM_CONTEXTMENU
+			return trayPopup
+		}
+	} else if w == 1 {
+		switch event {
+		case 0x202, 0x203:
+			return trayShow
+		case 0x205:
+			return trayPopup
+		}
+	}
+	return trayIgnore
+}
+
+// Convert physical key changes to the existing PC scan-code path. The
+// emergency key always stays local. Synthetic events do not cross machines.
+func (i *inputs) routedKey(vk, scan, flags uint32) (frame, bool) {
+	if flags&0x12 != 0 {
+		return frame{}, false
+	}
+	if vk == 0x7b {
+		return frame{leave}, flags&0x80 == 0
+	}
+	if scan == 0 || scan >= 128 || vk == 0x13 {
+		return frame{}, false
+	}
+	var bits uint16
+	if flags&1 != 0 {
+		bits |= 2
+	}
+	if flags&0x80 != 0 {
+		bits |= 1
+	}
+	return i.remoteKey(uint16(scan), bits)
+}
+
+// While control is on the Mac, only motion comes from Raw Input. Convert
+// other physical mouse actions to the same button and wheel representation.
+func (i *inputs) routedMouse(message, data uint32) (frame, bool) {
+	var flags uint16
+	var delta int
+	switch message {
+	case 0x201, 0x202:
+		flags = 1 << (message - 0x201)
+	case 0x204, 0x205:
+		flags = 4 << (message - 0x204)
+	case 0x207, 0x208:
+		flags = 16 << (message - 0x207)
+	case 0x20b, 0x20c:
+		side := data >> 16
+		if side != 1 && side != 2 {
+			return frame{}, false
+		}
+		flags = 64 << ((side-1)*2 + message - 0x20b)
+	case 0x20a, 0x20e:
+		flags = 0x400
+		if message == 0x20e {
+			flags = 0x800
+		}
+		delta = int(int16(data >> 16))
+	default:
+		return frame{}, false
+	}
+	return i.move(0, 0, flags, delta), true
+}
+
+func trayTip(v panelState, remote bool) string {
+	switch {
+	case v.Connected && remote:
+		return "TwinFlow · 正在控制 Mac · F12 返回"
+	case v.Connected:
+		return "TwinFlow · 已连接 · 向左进入 Mac"
+	case v.Pin != "":
+		return "TwinFlow · 请打开窗口确认配对"
+	case v.Paused:
+		return "TwinFlow · 已暂停自动连接"
+	case v.Waiting:
+		return "TwinFlow · 正在连接"
+	case v.Trusted:
+		return "TwinFlow · 等待 Mac 自动连接"
+	default:
+		return "TwinFlow · 未连接"
+	}
+}

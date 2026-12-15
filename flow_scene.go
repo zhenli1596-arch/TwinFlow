@@ -1,0 +1,382 @@
+//go:build flow
+
+package main
+
+// The window and the offline layout preview share this drawing model.
+// All coordinates are DIPs. Windows draws text and input controls natively.
+import (
+	"fmt"
+	"math"
+)
+
+const (
+	panelWidth  = 600
+	panelHeight = 556
+	primaryID   = 101 + iota
+	manualID
+	scanID
+	chooseID
+	clipID
+	forgetID
+)
+
+// Leave a margin above the taskbar on compact, high-scaling displays.
+func fitDPI(dpi, w, h int) int {
+	return max(72, min(dpi, (w-12)*96/panelWidth, (h-12)*96/panelHeight))
+}
+
+type area struct{ X, Y, W, H int }
+type caption struct {
+	area
+	Text         string
+	Size, Weight int
+	Color        uint32
+	Center       bool
+}
+type action struct {
+	area
+	ID      int
+	Title   string
+	Enabled bool
+}
+type appearance struct {
+	bg, card, edge, ink, sub, accent, button, buttonText, soft, hover, green, success, muted uint32
+}
+
+func colors(dark bool) appearance {
+	if dark {
+		return appearance{0x202027, 0x2d2d36, 0x41414a, 0xf8f8ff, 0xb9b9c9, 0xb9aeff, 0xb9aeff, 0x17132d, 0x403859, 0x383842, 0x65dabb, 0x193f38, 0x777787}
+	}
+	return appearance{0xf4f5fa, 0xffffff, 0xdfe1eb, 0x191b2b, 0x606377, 0x5944c7, 0x654fd2, 0xffffff, 0xeeeaff, 0xf4f3fb, 0x08795a, 0xe2f6ef, 0x989bab}
+}
+
+type panelState struct {
+	Clip                                                                 clipView
+	Dark, Connected, Scanning, Waiting, Manual, Trusted, Paused, Blocked bool
+	Name, IP, Pin, Status                                                string
+	Count                                                                int
+}
+type scene struct {
+	W, H    int
+	Ratio   float64
+	Pixels  []uint32
+	Words   []caption
+	Buttons []action
+}
+
+func newScene(w, h, dpi int, base uint32) *scene {
+	w = (w*dpi + 48) / 96
+	h = (h*dpi + 48) / 96
+	c := &scene{W: w, H: h, Ratio: float64(dpi) / 96, Pixels: make([]uint32, w*h)}
+	for i := range c.Pixels {
+		c.Pixels[i] = base
+	}
+	return c
+}
+func mix(a, b uint32, t float64) uint32 {
+	if t <= 0 {
+		return a
+	}
+	if t >= 1 {
+		return b
+	}
+	var v uint32
+	for i := 0; i <= 16; i += 8 {
+		x, y := float64(a>>i&255), float64(b>>i&255)
+		v |= uint32(x+(y-x)*t+.5) << i
+	}
+	return v
+}
+func (c *scene) box(x, y, w, h, r float64, color uint32) {
+	c.surface(x, y, w, h, r, func(u, v float64) uint32 { return color })
+}
+func (c *scene) surface(x, y, w, h, r float64, shade func(float64, float64) uint32) {
+	s := c.Ratio
+	for j := max(0, int(y*s)); j < min(c.H, int(math.Ceil((y+h)*s))); j++ {
+		v := (float64(j)+.5)/s - y
+		for i := max(0, int(x*s)); i < min(c.W, int(math.Ceil((x+w)*s))); i++ {
+			u := (float64(i)+.5)/s - x
+			dx, dy := max(0, r-min(u, w-u)), max(0, r-min(v, h-v))
+			alpha := 1.
+			if dx > 0 && dy > 0 {
+				alpha = .5 + (r-math.Sqrt(dx*dx+dy*dy))*s
+			}
+			k := i + j*c.W
+			c.Pixels[k] = mix(c.Pixels[k], shade(u/w, v/h), alpha)
+		}
+	}
+}
+func (c *scene) line(x, y, xx, yy, width float64, color uint32) {
+	dx, dy := xx-x, yy-y
+	n := int(math.Hypot(dx, dy)*c.Ratio*1.6) + 1
+	for i := 0; i <= n; i++ {
+		t := float64(i) / float64(n)
+		c.box(x+dx*t-width/2, y+dy*t-width/2, width, width, width/2, color)
+	}
+}
+func (c *scene) text(x, y, w, h int, t string, size, weight int, col uint32, center bool) {
+	c.Words = append(c.Words, caption{area{x, y, w, h}, t, size, weight, col, center})
+}
+func (c *scene) action(id, x, y, w, h int, title string, enabled bool) {
+	c.Buttons = append(c.Buttons, action{area{x, y, w, h}, id, title, enabled})
+}
+func (c *scene) monitor(x, y float64, mac bool) {
+	if mac {
+		c.box(x+52, y+76, 24, 14, 2, 0xb9b7c9)
+		c.box(x+42, y+88, 44, 3, 1.5, 0x9a99ae)
+	} else {
+		c.box(x+52, y+76, 24, 14, 2, 0x777b8c)
+		c.box(x+42, y+88, 44, 3, 1.5, 0x424659)
+	}
+	c.box(x, y, 128, 79, 6, 0x28293c)
+	if mac {
+		c.box(x, y+65, 128, 14, 5, 0xd1d0df)
+		c.box(x, y+64, 128, 8, 0, 0xd1d0df)
+	}
+	bottom := 73.
+	if mac {
+		bottom = 64
+	}
+	c.surface(x+3, y+3, 122, bottom, 3.5, func(u, v float64) uint32 {
+		// Original layered ribbons, warmer on the Mac and cool blue on Windows.
+		if !mac {
+			u = 1 - u
+		}
+		a, b, d, e := uint32(0xd8caff), uint32(0x8560f0), uint32(0x382290), uint32(0xffb1de)
+		if !mac {
+			a, b, d, e = 0xade9ff, 0x1675ed, 0x113cba, 0x59d3ff
+		}
+		col := mix(a, b, v*.85+u*.35)
+		for k := 0; k < 4; k++ {
+			f := float64(k)
+			t := v - (.08 + .21*f + .22*math.Sin(u*4.1+f*.75) - .14*u)
+			hue := mix(e, a, .5+.5*math.Sin(f*2+u*3))
+			layer := mix(hue, mix(d, b, u), math.Pow(max(t*2.9, 0), .65))
+			col = mix(col, layer, t*80+.5)
+		}
+		return col
+	})
+	if !mac {
+		c.box(x+61, y+76, 6, 1, 0, 0xb5bacf)
+	}
+}
+func layout(v panelState, dpi int) *scene {
+	p := colors(v.Dark)
+	c := newScene(panelWidth, panelHeight, dpi, p.bg)
+	c.text(26, 17, 330, 38, "跨屏键鼠", 26, 650, p.ink, false)
+	status := "未连接"
+	fg, bg := p.sub, p.card
+	switch {
+	case v.Connected:
+		status = "已连接"
+		fg, bg = p.green, p.success
+	case v.Pin != "":
+		status = "待确认"
+		fg, bg = p.accent, p.soft
+	case v.Waiting:
+		status = "连接中"
+		fg, bg = p.accent, p.soft
+	case v.Paused && v.Trusted:
+		status = "已暂停"
+	case v.Scanning:
+		status = "搜索中"
+		fg, bg = p.accent, p.soft
+	}
+	c.box(484, 23, 89, 27, 13.5, bg)
+	c.box(499, 33, 7, 7, 3.5, fg)
+	c.text(514, 23, 55, 27, status, 13, 500, fg, false)
+	card := func(y, h float64) {
+		c.box(24, y+1, 552, h, 10, mix(p.bg, p.edge, .36))
+		c.box(24, y, 552, h, 10, p.edge)
+		c.box(25, y+1, 550, h-2, 9, p.card)
+	}
+	card(70, 165)
+	c.surface(25, 71, 550, 163, 9, func(u, v float64) uint32 {
+		return mix(p.card, p.soft, (1-v)*(.25+.65*math.Abs(u*2-1)))
+	})
+	c.monitor(102, 94, true)
+	c.monitor(370, 94, false)
+	c.text(55, 192, 222, 25, "Mac   ·   接收端", 14, 500, p.ink, true)
+	c.text(321, 192, 226, 25, "Windows   ·   本机", 14, 500, p.ink, true)
+	for i := 0; i < 5; i++ {
+		for _, x := range []int{244 + i*8, 321 + i*8} {
+			c.box(float64(x), 132, 3, 3, 1.5, mix(p.accent, p.soft, .38))
+		}
+	}
+	c.box(284, 117, 32, 32, 16, p.soft)
+	c.line(292, 133, 308, 133, 2, p.accent)
+	c.line(292, 133, 298, 127, 2, p.accent)
+	c.line(292, 133, 298, 139, 2, p.accent)
+	subhead := "附近的 Mac"
+	if v.Trusted {
+		subhead = "已配对的 Mac"
+	}
+	if v.Manual {
+		subhead = "手动连接"
+	}
+	if v.Pin != "" {
+		subhead = "请在两台电脑上核对数字"
+	}
+	c.text(26, 246, 320, 35, subhead, 15, 600, p.ink, false)
+	if !v.Connected && !v.Waiting && !v.Blocked {
+		if !v.Manual {
+			c.action(scanID, 390, 249, 82, 28, "重新搜索", !v.Scanning)
+		}
+		title := "手动输入 IP"
+		if v.Manual {
+			title = "返回搜索"
+		}
+		c.action(manualID, 477, 249, 97, 28, title, true)
+	}
+	card(286, 80)
+	if v.Pin != "" {
+		c.text(44, 294, 244, 36, v.Pin[:4]+"  "+v.Pin[4:], 25, 600, p.accent, false)
+		c.text(44, 329, 268, 23, v.Name, 13, 400, p.sub, false)
+		c.action(manualID, 343, 308, 88, 36, "拒绝", true)
+		c.action(primaryID, 441, 308, 114, 36, "数字一致", true)
+	} else {
+		if v.Manual {
+			c.text(44, 308, 83, 36, "Mac IPv4", 14, 500, p.ink, false)
+			c.box(126, 308, 287, 36, 5, p.edge)
+			c.box(127, 309, 285, 34, 4, p.card)
+			c.box(127, 342, 285, 2, 1, p.accent)
+		} else {
+			c.box(43, 306, 40, 40, 9, p.soft)
+			c.box(52, 316, 22, 15, 3, p.accent)
+			c.box(54, 318, 18, 11, 1, p.soft)
+			c.box(62, 330, 2, 5, 0, p.accent)
+			c.box(57, 334, 12, 2, 1, p.accent)
+			name, addr := v.Name, v.IP
+			if name == "" {
+				name = "尚未发现 Mac"
+				addr = "请在 Mac 上点击“开始接收”"
+				if v.Scanning {
+					name = "正在搜索附近的 Mac…"
+					addr = "请将两台电脑连接到同一局域网"
+				}
+			}
+			c.text(97, 302, 280, 25, name, 16, 600, p.ink, false)
+			c.text(97, 328, 300, 24, addr, 13, 400, p.sub, false)
+			if v.Count > 1 && !v.Waiting && !v.Trusted {
+				c.action(chooseID, 350, 309, 72, 34, fmt.Sprintf("%d 台  ▾", v.Count), true)
+			}
+		}
+		primary := "配对"
+		if v.Trusted {
+			primary = "连接"
+		}
+		if v.Waiting {
+			primary = "取消"
+		}
+		if v.Connected {
+			primary = "断开连接"
+		}
+		c.action(primaryID, 441, 308, 114, 36, primary, !v.Blocked && (v.Manual || v.Waiting || v.Connected || v.IP != ""))
+	}
+	hint := v.Status
+	if hint == "" {
+		hint = "首次连接需在两端确认，之后打开应用即可自动重连。"
+	}
+	c.text(28, 370, 547, 30, hint, 13, 400, p.sub, false)
+	card(410, 76)
+	c.box(54, 438, 17, 20, 3, p.sub)
+	c.box(56, 440, 13, 16, 2, p.card)
+	c.box(58, 435, 9, 5, 2, p.sub)
+	c.box(60, 445, 14, 16, 2, p.card)
+	c.box(60, 445, 14, 16, 2, p.sub)
+	c.box(62, 447, 10, 12, 1, p.card)
+	c.text(96, 423, 300, 25, "双向剪贴板", 15, 550, p.ink, false)
+	c.text(96, 449, 353, 22, v.Clip.message(), 12, 400, p.sub, false)
+	choice := "关"
+	if v.Clip == clipWaiting {
+		choice = "…"
+	}
+	if v.Clip.checked() {
+		choice = "开"
+	}
+	c.text(474, 433, 27, 28, choice, 13, 400, p.sub, true)
+	c.action(clipID, 505, 430, 52, 36, "双向剪贴板", v.Connected && v.Clip.clickable())
+	c.box(26, 506, 40, 24, 5, p.edge)
+	c.box(27, 507, 38, 22, 4, p.card)
+	c.text(26, 506, 40, 24, "F12", 12, 600, p.ink, true)
+	c.text(75, 504, 135, 28, "立即返回 Windows", 13, 400, p.sub, false)
+	c.text(211, 504, 170, 28, "关闭窗口后在托盘运行", 12, 400, p.sub, true)
+	if v.Trusted || v.Blocked {
+		c.action(forgetID, 470, 502, 106, 32, "取消配对", !v.Waiting)
+	} else {
+		c.text(385, 504, 188, 28, "局域网加密连接", 12, 400, p.sub, false)
+	}
+	return c
+}
+func button(v panelState, a action, dpi int, hot, down, focus bool) *scene {
+	p := colors(v.Dark)
+	base := p.card
+	if a.Y < 280 || a.Y > 490 {
+		base = p.bg
+	}
+	c := newScene(a.W, a.H, dpi, base)
+	w, h := float64(a.W), float64(a.H)
+	if a.ID == clipID {
+		color := p.sub
+		if v.Clip.checked() {
+			color = p.button
+		}
+		if !a.Enabled {
+			color = p.muted
+		}
+		c.box(5, 7, 42, 22, 11, color)
+		x := 31.
+		if !v.Clip.checked() {
+			c.box(6.5, 8.5, 39, 19, 9.5, p.hover)
+			x = 9
+		}
+		dot := p.buttonText
+		if !v.Clip.checked() {
+			dot = color
+		}
+		if hot {
+			x -= 1
+			c.box(x, 11, 14, 14, 7, dot)
+		} else {
+			c.box(x, 12, 12, 12, 6, dot)
+		}
+	} else {
+		col := p.accent
+		bg := base
+		if a.ID == primaryID {
+			bg = p.button
+			col = p.buttonText
+			if !a.Enabled {
+				bg = p.edge
+				col = p.sub
+			} else if down {
+				bg = mix(bg, p.ink, .22)
+			} else if hot {
+				bg = mix(bg, p.card, .12)
+			}
+		} else {
+			if !a.Enabled {
+				col = p.muted
+			} else if down {
+				bg = p.soft
+			} else if hot {
+				bg = mix(p.edge, base, .45)
+			}
+		}
+		c.box(0, 0, w, h, 5, bg)
+		size := 13
+		if a.ID == primaryID {
+			size = 14
+		}
+		c.text(0, 0, a.W, a.H, a.Title, size, 500, col, true)
+	}
+	if focus {
+		for _, y := range []float64{1, h - 2} {
+			c.box(3, y, w-6, 1, 0, p.ink)
+		}
+		for _, x := range []float64{1, w - 2} {
+			c.box(x, 3, 1, h-6, 0, p.ink)
+		}
+	}
+	return c
+}

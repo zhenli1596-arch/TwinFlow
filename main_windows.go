@@ -1,0 +1,367 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"runtime"
+	"syscall"
+	"unsafe"
+)
+
+var user = syscall.NewLazyDLL("user32.dll")
+
+//go:uintptrescapes
+func win(name string, a ...uintptr) uintptr { r, _, _ := user.NewProc(name).Call(a...); return r }
+
+type point struct{ x, y int32 }
+type rect struct{ l, t, r, b int32 }
+type message struct {
+	wnd     uintptr
+	id      uint32
+	w, l    uintptr
+	time    uint32
+	pt      point
+	private uint32
+}
+type device struct {
+	page, usage uint16
+	flags       uint32
+	wnd         uintptr
+}
+type windowClass struct {
+	style                         uint32
+	callback                      uintptr
+	clsExtra, wndExtra            int32
+	instance, icon, cursor, brush uintptr
+	menu, name                    *uint16
+}
+
+const (
+	wmInputDeviceChange = 0xfe
+	wmInput             = 0xff
+	wmTimer             = 0x113
+	wmReturn            = 0x8001
+	wmLost              = 0x8002
+	wmEndControl        = 0x8003
+	heldTimer           = 1
+)
+
+var hwnd, previous uintptr
+var generation uintptr
+var panelRun func(uintptr) error
+var panelLost func()
+var panelFailure func(error)
+var height int
+var active, armed bool
+
+// TwinFlow supplies a visible, non-activating remote control indicator.
+// The separate TwinHID prototype uses foreground Raw Input as before.
+type remoteRoute struct {
+	start func(row int32, height int) bool
+	stop  func()
+	valid func() bool
+	paint func()
+}
+
+var route *remoteRoute
+var monitoring bool
+var state inputs
+var out = make(chan frame, 512)
+
+func register(remote bool) bool {
+	// Local mode only subscribes to mouse movement.
+	d := [2]device{{1, 2, 0x100, hwnd}, {1, 6, 1, 0}}
+	if remote {
+		// RIDEV_DEVNOTIFY lets us end a held key when its device disappears
+		// without sending a break code.
+		d = [2]device{{1, 2, 0x2030, hwnd}, {1, 6, 0x2230, hwnd}}
+		if route != nil {
+			// Keep background mouse deltas. The keyboard entry is only for
+			// device-removal notifications on the inactive indicator.
+			d = [2]device{{1, 2, 0x2100, hwnd}, {1, 6, 0x2000, hwnd}}
+		}
+	}
+	ok := win("RegisterRawInputDevices", uintptr(unsafe.Pointer(&d)), 2, unsafe.Sizeof(d[0])) != 0
+	if ok {
+		monitoring = true
+	}
+	return ok
+}
+func post(f frame) {
+	select {
+	case out <- f:
+	default:
+		win("PostMessageW", hwnd, wmLost, 0, generation)
+	}
+}
+func screenHeight() int {
+	if h := int(win("GetSystemMetrics", 1)); h > 1 {
+		height = h
+	}
+	return height
+}
+func confine(x, y int32) bool {
+	box := rect{x, y, x + 1, y + 1}
+	return win("ClipCursor", uintptr(unsafe.Pointer(&box))) != 0
+}
+func restore(y int) {
+	if !active {
+		return
+	}
+	active = false
+	armed = false
+	state = inputs{}
+	win("KillTimer", hwnd, heldTimer)
+	if route != nil {
+		route.stop()
+	}
+	row := int32(edgeRow(y, screenHeight()))
+	// Move the confinement rectangle to the return point before releasing it.
+	// Never unhide the cursor in the old parking spot during a focus change.
+	if route != nil || (previous != 0 && win("GetForegroundWindow") == hwnd) {
+		confine(4, row)
+	}
+	win("ClipCursor", 0)
+	placed := win("SetCursorPos", 4, uintptr(row)) != 0
+	var actual point
+	if !placed || win("GetCursorPos", uintptr(unsafe.Pointer(&actual))) == 0 ||
+		(actual.x <= 4 && (actual.y < row-1 || actual.y > row+1)) {
+		win("ClipCursor", 0)
+		win("SetCursorPos", 4, uintptr(row))
+	}
+	win("ShowCursor", 1)
+	win("ShowWindow", hwnd, 0)
+	if previous != 0 {
+		win("SetForegroundWindow", previous)
+	}
+	if !register(false) {
+		monitoring = false
+		win("PostMessageW", hwnd, wmLost, 0, generation)
+	}
+}
+func take(row int32) {
+	if !monitoring || active {
+		return
+	}
+	// Avoid carrying held local keys/buttons over the boundary.
+	for k := 1; k < 256; k++ {
+		if win("GetAsyncKeyState", uintptr(k))&0x8000 != 0 {
+			return
+		}
+	}
+	h := screenHeight()
+	row = min(int32(h-1), max(0, row))
+	y := edgeRatio(int(row), h)
+	if route != nil {
+		previous = 0
+		if !route.start(row, h) {
+			return
+		}
+	} else {
+		previous = win("GetForegroundWindow")
+		top := max(0, min(int(row)-4, h-8))
+		if win("SetWindowPos", hwnd, 0, 0, uintptr(top), 0, 0, 0x15) == 0 {
+			return
+		}
+		win("ShowWindow", hwnd, 5)
+		win("SetForegroundWindow", hwnd)
+		if win("GetForegroundWindow") != hwnd || !register(true) {
+			win("ShowWindow", hwnd, 0)
+			return
+		}
+	}
+	active = true
+	win("ShowCursor", 0)
+	if !confine(2, row) {
+		restore(y)
+		return
+	}
+	if route != nil && (!route.valid() || win("SetTimer", hwnd, heldTimer, 50, 0) == 0) {
+		restore(y)
+		return
+	}
+	post(position(enter, y))
+	if route != nil {
+		win("SetCursor", 0)
+		win("InvalidateRect", hwnd, 0, 0)
+		win("UpdateWindow", hwnd)
+	}
+}
+func raw(handle uintptr) {
+	var b [128]byte
+	size := uint32(len(b))
+	n := win("GetRawInputData", handle, 0x10000003, uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&size)), 24)
+	if !monitoring || n > 128 || n < 40 {
+		return
+	}
+	d := b[24:]
+	if le.Uint32(b[:]) == 1 {
+		if !active || route != nil {
+			return
+		}
+		scan, flags := le.Uint16(d), le.Uint16(d[2:])
+		if p, ok := state.remoteKey(scan, flags); ok {
+			post(p)
+			if p[0] == leave {
+				restore(32768)
+			}
+		}
+		return
+	}
+	if le.Uint32(b[:]) != 0 || n < 48 || le.Uint16(d)&1 != 0 {
+		return
+	}
+	x, y := int(int32(le.Uint32(d[12:]))), int(int32(le.Uint32(d[16:])))
+	if !active {
+		var pt point
+		if win("GetCursorPos", uintptr(unsafe.Pointer(&pt))) != 0 && crossesLeft(&armed, pt.x, x) {
+			take(pt.y)
+		}
+		return
+	}
+	if route != nil {
+		// Buttons and wheel are routed independently and exactly once.
+		if !route.valid() {
+			returnLocal()
+			return
+		}
+		if x != 0 || y != 0 {
+			post(state.move(x, y, 0, 0))
+		}
+		return
+	}
+	post(state.move(x, y, le.Uint16(d[4:]), int(int16(le.Uint16(d[6:])))))
+}
+func returnLocal() {
+	if active {
+		post(frame{leave})
+		restore(32768)
+	}
+}
+func callback(h, id, w, l uintptr) uintptr {
+	switch id {
+	case wmEndControl:
+		if generation == l {
+			returnLocal()
+		}
+		return 0
+	case 0xf: // WM_PAINT
+		if route != nil && active {
+			route.paint()
+			return 0
+		}
+	case 0x21: // WM_MOUSEACTIVATE
+		if route != nil && active {
+			return 4
+		}
+	case wmInputDeviceChange:
+		if active && w == 2 { // GIDC_REMOVAL
+			post(frame{leave})
+			restore(32768)
+		}
+		return 0
+	case wmInput:
+		raw(l)
+	case wmTimer:
+		// Confirm an ordinary key is still held even on keyboards which don't
+		// send repeated make codes. The Mac owns repeat timing.
+		if w == heldTimer && active && route != nil {
+			if !route.valid() {
+				returnLocal()
+				return 0
+			}
+			if p := state.keyboardReport(); p[3] >= 4 {
+				post(p)
+			}
+		}
+		return 0
+	case wmReturn:
+		if l == generation {
+			restore(int(w))
+		}
+		return 0
+	case 8:
+		if active {
+			previous = 0
+			post(frame{leave})
+			restore(32768)
+		}
+	case 16, wmLost:
+		if id == wmLost && l != generation {
+			return 0
+		}
+		if panelLost != nil {
+			panelLost()
+			return 0
+		}
+		restore(32768)
+		win("PostQuitMessage", 0)
+		return 0
+	case 0x20:
+		if active {
+			win("SetCursor", 0)
+			return 1
+		}
+	}
+	return win("DefWindowProcW", h, id, w, l)
+}
+func pump(c net.Conn, h, gen uintptr) {
+	defer win("PostMessageW", h, wmLost, 0, gen)
+	readReturns(c, func(y uint16) { win("PostMessageW", h, wmReturn, uintptr(y), gen) })
+}
+func transmit(c net.Conn, h, gen uintptr, frames <-chan frame) {
+	defer win("PostMessageW", h, wmLost, 0, gen)
+	transmitFrames(c, frames)
+}
+func run() error {
+	runtime.LockOSThread()
+	win("SetProcessDPIAware")
+	height = int(win("GetSystemMetrics", 1))
+	if height < 2 {
+		return fmt.Errorf("display unavailable")
+	}
+	name, _ := syscall.UTF16PtrFromString("TwinHID")
+	inst, _, _ := syscall.NewLazyDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
+	cls := windowClass{callback: syscall.NewCallback(callback), name: name, instance: inst}
+	if win("RegisterClassW", uintptr(unsafe.Pointer(&cls))) == 0 {
+		return fmt.Errorf("RegisterClass failed")
+	}
+	exStyle := uintptr(0x88)
+	if route != nil {
+		exStyle |= 0x08000000
+	} // WS_EX_NOACTIVATE
+	hwnd = win("CreateWindowExW", exStyle, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(name)), 0x80000000, 0, 0, 8, 8, 0, 0, inst, 0)
+	if hwnd == 0 {
+		return fmt.Errorf("CreateWindow failed")
+	}
+	if panelRun != nil {
+		return panelRun(inst)
+	}
+	c, e := dial()
+	if e != nil || c == nil {
+		return e
+	}
+	defer c.Close()
+	if !register(false) {
+		return fmt.Errorf("Raw Input unavailable")
+	}
+	defer restore(32768)
+	fmt.Println("TwinHID connected. Move left to switch. F12 returns control.")
+	go pump(c, hwnd, generation)
+	go transmit(c, hwnd, generation, out)
+	var msg message
+	for int32(win("GetMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0)) > 0 {
+		win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
+	}
+	return nil
+}
+func main() {
+	if e := run(); e != nil {
+		if panelFailure != nil {
+			panelFailure(e)
+			return
+		}
+		fmt.Println(e)
+		fmt.Scanln()
+	}
+}

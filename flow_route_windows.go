@@ -1,0 +1,141 @@
+//go:build flow
+
+package main
+
+import (
+	"syscall"
+	"unsafe"
+)
+
+// All of the following run on the message thread. No keyboard listener is
+// installed while the Windows desktop has control, including when idle.
+var (
+	keyHandler                     = syscall.NewCallback(remoteKeyboard)
+	mouseHandler                   = syscall.NewCallback(remoteMouse)
+	nextHandler                    = user.NewProc("CallNextHookEx")
+	isVisible                      = user.NewProc("IsWindowVisible")
+	foregroundWindow               = user.NewProc("GetForegroundWindow")
+	keyHook, mouseHook, localOwner uintptr
+	releasing                      bool
+)
+
+func canHandOff() bool {
+	return handoffState{ui.Trusted, ui.Connected && ui.c != nil, ui.Paused, ui.locked || ui.sleeping, ui.menuOpen}.allowed()
+}
+func validRoute() bool {
+	if releasing || !canHandOff() || localOwner == 0 {
+		return false
+	}
+	visible, _, _ := isVisible.Call(hwnd)
+	owner, _, _ := foregroundWindow.Call()
+	return visible != 0 && owner == localOwner
+}
+func endSoon() {
+	if !releasing {
+		releasing = true
+		win("PostMessageW", hwnd, wmEndControl, 0, generation)
+	}
+}
+func next(code, msg, data uintptr) uintptr {
+	r, _, _ := nextHandler.Call(0, code, msg, data)
+	return r
+}
+
+func remoteKeyboard(code, msg, data uintptr) uintptr {
+	if code != 0 || !active || data == 0 {
+		return next(code, msg, data)
+	}
+	if !validRoute() {
+		endSoon()
+		return next(code, msg, data)
+	}
+	var key struct{ vk, scan, flags uint32 }
+	moveBytes.Call(uintptr(unsafe.Pointer(&key)), data, unsafe.Sizeof(key))
+	p, send := state.routedKey(key.vk, key.scan, key.flags)
+	if !send {
+		return next(code, msg, data)
+	}
+	if p[0] == leave {
+		endSoon()
+	} else {
+		post(p)
+	}
+	return 1
+}
+func remoteMouse(code, msg, data uintptr) uintptr {
+	if code != 0 || !active || data == 0 || msg == 0x200 {
+		return next(code, msg, data)
+	}
+	if !validRoute() {
+		endSoon()
+		return next(code, msg, data)
+	}
+	var m struct {
+		pt          point
+		data, flags uint32
+	}
+	moveBytes.Call(uintptr(unsafe.Pointer(&m)), data, unsafe.Sizeof(m))
+	if m.flags&3 == 0 {
+		if p, ok := state.routedMouse(uint32(msg), m.data); ok {
+			post(p)
+			return 1
+		}
+	}
+	return next(code, msg, data)
+}
+func stopRoute() {
+	for _, hook := range []*uintptr{&keyHook, &mouseHook} {
+		if *hook != 0 {
+			win("UnhookWindowsHookEx", *hook)
+			*hook = 0
+		}
+	}
+	localOwner = 0
+	releasing = false
+	win("PostMessageW", ui.window, wmTrayRefresh, 0, 0)
+}
+
+func startRoute(row int32, height int) bool {
+	if !canHandOff() {
+		return false
+	}
+	localOwner = win("GetForegroundWindow")
+	if localOwner == 0 {
+		return false
+	}
+	// A small non-activating badge follows the entry row. Never raise the
+	// control panel or ask the foreground application to yield keyboard focus.
+	h := scale(30)
+	top := max(0, min(int(row)-h/2, height-h))
+	if win("SetWindowPos", hwnd, ^uintptr(0), 0, uintptr(top), px(178), uintptr(h), 0x50) == 0 {
+		return false
+	}
+	if validRoute() {
+		mouseHook = win("SetWindowsHookExW", 14, mouseHandler, ui.instance, 0)
+		if mouseHook != 0 {
+			keyHook = win("SetWindowsHookExW", 13, keyHandler, ui.instance, 0)
+		}
+		if keyHook != 0 && register(true) && validRoute() {
+			win("PostMessageW", ui.window, wmTrayRefresh, 0, 0)
+			return true
+		}
+	}
+	stopRoute()
+	win("ShowWindow", hwnd, 0)
+	if !register(false) {
+		monitoring = false
+		win("PostMessageW", hwnd, wmLost, 0, generation)
+	}
+	ui.Status = "本次跨屏未成功，已保留 Windows 控制。请松开按键后再试。"
+	redraw()
+	return false
+}
+func paintRoute() {
+	var ps paintInfo
+	dc := win("BeginPaint", hwnd, uintptr(unsafe.Pointer(&ps)))
+	p := colors(ui.Dark)
+	c := newScene(178, 30, ui.dpi, p.button)
+	c.text(0, 0, 178, 30, "正在控制 Mac  ·  F12 返回", 12, 500, p.buttonText, true)
+	paint(dc, c)
+	win("EndPaint", hwnd, uintptr(unsafe.Pointer(&ps)))
+}
