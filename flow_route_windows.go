@@ -20,7 +20,7 @@ var (
 )
 
 func canHandOff() bool {
-	return handoffState{ui.Trusted, ui.Connected && ui.c != nil, ui.Paused, ui.locked || ui.sleeping, ui.menuOpen}.allowed()
+	return handoffState{ui.Trusted, ui.Connected && connected != nil && !connected.receiving, ui.Paused, ui.locked || ui.sleeping, ui.menuOpen}.allowed()
 }
 func validRoute() bool {
 	if releasing || !canHandOff() || localOwner == 0 {
@@ -105,9 +105,12 @@ func startRoute(row int32, height int) bool {
 	}
 	// A small non-activating badge follows the entry row. Never raise the
 	// control panel or ask the foreground application to yield keyboard focus.
-	h := scale(30)
-	top := max(0, min(int(row)-h/2, height-h))
-	if win("SetWindowPos", hwnd, ^uintptr(0), 0, uintptr(top), px(178), uintptr(h), 0x50) == 0 {
+	w, h := monitorSize()
+	bw, bh := scale(196), scale(30)
+	x, y := neighbour().point(int(row), 0, w, h)
+	x = max(0, min(w-bw, x-bw/2))
+	y = max(0, min(h-bh, y-bh/2))
+	if win("SetWindowPos", hwnd, ^uintptr(0), uintptr(x), uintptr(y), uintptr(bw), uintptr(bh), 0x50) == 0 {
 		return false
 	}
 	if validRoute() {
@@ -134,8 +137,8 @@ func paintRoute() {
 	var ps paintInfo
 	dc := win("BeginPaint", hwnd, uintptr(unsafe.Pointer(&ps)))
 	p := colors(ui.Dark)
-	c := newScene(178, 30, ui.dpi, p.button)
-	c.text(0, 0, 178, 30, "正在控制 Mac  ·  F12 返回", 12, 500, p.buttonText, true)
+	c := newScene(196, 30, ui.dpi, p.button)
+	c.text(0, 0, 196, 30, "正在控制对方  ·  F12 返回", 12, 500, p.buttonText, true)
 	paint(dc, c)
 	win("EndPaint", hwnd, uintptr(unsafe.Pointer(&ps)))
 }

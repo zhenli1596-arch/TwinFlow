@@ -29,7 +29,7 @@ func openSession(ctx context.Context, rec bond, addr string, ask confirmation) c
 	r := connectionResult{rec: rec}
 	ip := net.ParseIP(addr)
 	if !neighbors(ip, targets()) {
-		r.err = errors.New("请填写与本机同一局域网的 Mac IPv4 地址")
+		r.err = errors.New("请填写与本机同一局域网的对方 IPv4 地址")
 		return r
 	}
 	return dialSession(ctx, rec, addr, net.JoinHostPort(addr, port), ask, storeBond)
@@ -40,7 +40,7 @@ func dialSession(ctx context.Context, rec bond, addr, endpoint string, ask confi
 	if len(rec.Key) == 0 {
 		raw, e := dialer.DialContext(ctx, "tcp4", endpoint)
 		if e != nil {
-			r.err = errors.New("没有找到 Mac，请确认对方已开始接收")
+			r.err = errors.New("未找到设备，请确认对方已打开新版共享")
 			return r
 		}
 		next, e := pairChannel(ctx, raw, false, myName(), ask)
@@ -59,14 +59,14 @@ func dialSession(ctx context.Context, rec bond, addr, endpoint string, ask confi
 	dial := tls.Dialer{NetDialer: &dialer, Config: linkTLS(rec.Key, false)}
 	s, err := dial.DialContext(ctx, "tcp4", endpoint)
 	if err != nil {
-		r.err = errors.New("无法连接已配对的 Mac，请检查它是否在接收")
+		r.err = errors.New("等待对方上线，请确认两端均已更新到 0.7 或更高版本")
 		return r
 	}
 	c := s.(*tls.Conn)
 	p, e := read(c)
 	if e != nil || p[0] != ready {
 		c.NetConn().Close()
-		r.err = errors.New("Mac 暂未就绪，请稍后重试")
+		r.err = errors.New("对方暂未就绪，请稍后重试")
 		return r
 	}
 	if addr != rec.Address {

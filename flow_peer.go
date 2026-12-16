@@ -1,0 +1,423 @@
+//go:build flow
+
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"time"
+)
+
+type peerUI struct {
+	platform platform
+	// enqueue is called by workers. All callbacks except ask run on the
+	// desktop thread, and are invalidated when the user pauses sharing.
+	enqueue func(func())
+	ask     confirmation
+	status  func(bond, string, bool)
+	online  func(bond, *duplex) desktop
+	offline func()
+	clip    func(clipView)
+}
+
+type peerRun struct {
+	peerUI
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+type peerLink struct {
+	duplex
+	buttons chan struct{}
+	cancel  context.CancelFunc
+}
+
+var network *peerRun
+var connected *peerLink
+
+func (a *peerRun) ui(f func()) {
+	a.enqueue(func() {
+		if network == a && a.ctx.Err() == nil {
+			f()
+		}
+	})
+}
+func endLink() {
+	if connected == nil {
+		return
+	}
+	p := connected
+	p.cancel()
+	_ = p.stop()
+	connected = nil
+	network.offline()
+}
+func stopNetwork() {
+	if network == nil {
+		return
+	}
+	network.cancel()
+	endLink()
+	network = nil
+}
+func startNetwork(ui peerUI, target string) {
+	stopNetwork()
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &peerRun{ui, ctx, cancel}
+	network = a
+	go a.watch(target)
+}
+func chooseSide(s edgeSide) {
+	if l := connected; l != nil {
+		if err := l.change(s); err != nil {
+			l.cancel()
+		}
+	}
+}
+func toggleClip() {
+	if connected != nil {
+		select {
+		case connected.buttons <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func listenHere(rec bond, local platform, target string) bool {
+	if len(rec.Key) == 0 {
+		return target == ""
+	}
+	if rec.Role == legacyRole {
+		return local == macOS
+	}
+	return rec.Role == listenRole
+}
+
+func (a *peerRun) update(b bond, msg string, finished bool) {
+	a.ui(func() { a.status(b, msg, finished) })
+}
+func (a *peerRun) watch(target string) {
+	for a.ctx.Err() == nil {
+		b, err := loadBond()
+		if err != nil {
+			a.update(b, "无法读取配对记录，请取消配对后重试。", true)
+			return
+		}
+		server := listenHere(b, a.platform, target)
+		var r connectionResult
+		if server {
+			r = a.listen(b)
+		} else {
+			addr := target
+			if len(b.Key) > 0 && addr == "" {
+				addr = b.Address
+				if found := discover(b); len(found) > 0 {
+					addr = found[0].Address
+				}
+			}
+			r = openSession(a.ctx, b, addr, a.ask)
+		}
+		if a.ctx.Err() != nil {
+			if r.c != nil {
+				r.c.NetConn().Close()
+			}
+			return
+		}
+		err = r.err
+		if err == nil {
+			err = a.session(r, server)
+		}
+		if a.ctx.Err() != nil {
+			return
+		}
+		b, _ = loadBond()
+		// Only authenticated, previously approved devices auto-reconnect.
+		finished := errors.Is(err, rejected) || len(b.Key) == 0
+		msg := "连接已断开，等待对方重新上线…"
+		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+			if _, isNet := err.(net.Error); !isNet {
+				msg = err.Error()
+			}
+		}
+		a.update(b, msg, finished)
+		if finished {
+			return
+		}
+		target = ""
+		select {
+		case <-a.ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func (a *peerRun) listen(b bond) connectionResult {
+	ctx, cancel := context.WithCancel(a.ctx)
+	defer cancel()
+	ln, err := net.Listen("tcp4", ":"+port)
+	if err != nil {
+		return connectionResult{err: errors.New("无法监听 49381，请检查是否已打开另一份程序")}
+	}
+	defer ln.Close()
+	defer context.AfterFunc(ctx, func() { ln.Close() })()
+	go announce(ctx, b)
+	for ctx.Err() == nil {
+		raw, err := ln.Accept()
+		if err != nil {
+			return connectionResult{err: err}
+		}
+		src := raw.RemoteAddr().(*net.TCPAddr).IP
+		if !lan(raw.LocalAddr().(*net.TCPAddr).IP) || !neighbors(src, targets()) {
+			raw.Close()
+			continue
+		}
+		if len(b.Key) == 0 {
+			next, e := pairChannel(ctx, raw, true, myName(), a.ask)
+			if e != nil {
+				return connectionResult{err: e}
+			}
+			next.Address = src.String()
+			if storeBond(ctx, next) != nil {
+				return connectionResult{err: errors.New("无法保存配对记录")}
+			}
+			b = next
+			a.update(next, "配对成功，正在连接…", false)
+			// The new peer already has our address. Keep the listening
+			// socket open across pairing and the authenticated reconnect.
+			ln.(*net.TCPListener).SetDeadline(time.Now().Add(8 * time.Second))
+			continue
+		}
+		c := tls.Server(raw, linkTLS(b.Key, true))
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		if c.HandshakeContext(ctx) != nil {
+			raw.Close()
+			continue
+		}
+		b.Address = src.String()
+		return connectionResult{c: c, rec: b}
+	}
+	return connectionResult{err: ctx.Err()}
+}
+
+const duplexProtocol = 4
+
+func greet(os platform, b bond, port int) frame {
+	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role)}
+	if port >= 1024 {
+		le.PutUint16(f[1:], uint16(port))
+		f[3] = clipProtocol
+	}
+	return f
+}
+
+// Both ends must explicitly extend a legacy unidirectional bond before
+// either starts forwarding input. Reuse its TLS identity and clipboard choice.
+func authorizeUpgrade(ctx context.Context, c *tls.Conn, name string, ask confirmation) error {
+	state := c.ConnectionState()
+	data, err := state.ExportKeyingMaterial("TwinFlow mutual control v4", nil, 4)
+	if err != nil {
+		return err
+	}
+	pin := fmt.Sprintf("%08d", le.Uint32(data)%100000000)
+	wait, cancel := context.WithTimeout(ctx, 75*time.Second)
+	defer cancel()
+	response := make(chan bool, 1)
+	c.SetReadDeadline(time.Now().Add(76 * time.Second))
+	go func() {
+		var p frame
+		_, e := io.ReadFull(c, p[:])
+		ok := e == nil && p == (frame{check, 1})
+		if !ok {
+			cancel()
+		}
+		response <- ok
+	}()
+	if !ask(wait, name, pin) || wait.Err() != nil || send(c, frame{check, 1}) != nil {
+		return rejected
+	}
+	select {
+	case yes := <-response:
+		if yes {
+			return nil
+		}
+	case <-wait.Done():
+	}
+	return rejected
+}
+
+func negotiatePeer(ctx context.Context, r connectionResult, server bool, os platform, port int, ask confirmation) (bond, platform, error) {
+	b, c, other := r.rec, r.c, r.hello
+	hello := greet(os, b, port)
+	if err := send(c, hello); err != nil {
+		return b, 0, err
+	}
+	if server {
+		var err error
+		if other, err = read(c); err != nil {
+			return b, 0, err
+		}
+	}
+	peer := platform(other[5])
+	if other[0] != ready || other[4] != duplexProtocol || !peer.valid() ||
+		(other[7] != byte(legacyRole) && other[7] != byte(roleFor(!server))) {
+		return b, 0, errors.New("请将两端 TwinFlow 都更新到 0.7 或更高版本")
+	}
+	if b.Role == legacyRole || other[7] == byte(legacyRole) {
+		if err := authorizeUpgrade(ctx, c, b.Name, ask); err != nil {
+			return b, 0, err
+		}
+	}
+	b.Role = roleFor(server)
+	if !server {
+		b.Side = edgeSide(other[6]).opposite()
+	}
+	if !b.Side.valid() {
+		b.Side = initialSide(os, peer, server)
+	}
+	return b, peer, nil
+}
+
+func (a *peerRun) session(r connectionResult, server bool) error {
+	ctx, cancel := context.WithCancel(a.ctx)
+	defer cancel()
+	c := r.c
+	defer c.NetConn().Close()
+	defer context.AfterFunc(ctx, func() { c.NetConn().Close() })()
+	var listener *net.TCPListener
+	port := 0
+	if server {
+		listener, _ = net.ListenTCP("tcp4", &net.TCPAddr{IP: c.LocalAddr().(*net.TCPAddr).IP})
+		if listener != nil {
+			defer listener.Close()
+			port = listener.Addr().(*net.TCPAddr).Port
+		}
+	}
+	rec, other, err := negotiatePeer(ctx, r, server, a.platform, port, a.ask)
+	if err != nil {
+		return err
+	}
+	if err = changeBond(ctx, rec.Key, func(b *bond) { b.Role, b.Side, b.Address = rec.Role, rec.Side, rec.Address }); err != nil {
+		return err
+	}
+	out := make(chan frame, 512)
+	l := &peerLink{buttons: make(chan struct{}, 1), cancel: cancel}
+	l.duplex = duplex{server: server, peer: other, side: rec.Side,
+		emit: func(p frame) {
+			select {
+			case out <- p:
+			default:
+				cancel()
+			}
+		},
+		save: func(side edgeSide) error { return changeBond(ctx, rec.Key, func(b *bond) { b.Side = side }) },
+	}
+	// Dispatch in order with the input stream. If the peer disappears
+	// before the desktop thread catches up, skip stale input entirely.
+	a.ui(func() {
+		if ctx.Err() != nil {
+			return
+		}
+		connected = l
+		l.screen = a.online(rec, &l.duplex)
+		if l.screen == nil {
+			connected = nil
+			cancel()
+			msg := "无法启动键鼠共享，请重新连接。"
+			if a.platform == macOS {
+				msg = "无法监听屏幕边缘，请检查辅助功能和输入监控权限，再点开始共享。"
+			}
+			a.status(rec, msg, true)
+			return
+		}
+		l.screen.placed(rec.Side)
+	})
+	defer func() {
+		cancel()
+		a.ui(func() {
+			if connected == l {
+				endLink()
+			}
+		})
+	}()
+	go func() { defer cancel(); transmitFramesContext(ctx, c, out) }()
+	show := func(v clipView) {
+		a.ui(func() {
+			if connected == l && ctx.Err() == nil {
+				a.clip(v)
+			}
+		})
+	}
+	if server && listener != nil || !server && r.hello[3] == clipProtocol && le.Uint16(r.hello[1:]) >= 1024 {
+		go runClipboard(ctx, c, listener, r.hello, rec.Key, l.buttons, show)
+	} else {
+		show(clipUnsupported)
+	}
+	for {
+		f, e := read(c)
+		if e != nil {
+			return e
+		}
+		if f[0] == ping {
+			continue
+		}
+		a.ui(func() {
+			if connected == l && ctx.Err() == nil && l.incomingFrame(f) != nil {
+				cancel()
+			}
+		})
+	}
+}
+
+func runClipboard(ctx context.Context, control *tls.Conn, ln *net.TCPListener, hello frame, pairKey []byte, buttons chan struct{}, show func(clipView)) {
+	peer := control.RemoteAddr().(*net.TCPAddr).IP
+	key := clipKey(control)
+	addr := net.JoinHostPort(peer.String(), strconv.Itoa(int(le.Uint16(hello[1:]))))
+	dial := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: secure(key, false)}
+	if ln != nil {
+		defer context.AfterFunc(ctx, func() { ln.Close() })()
+	}
+	for ctx.Err() == nil {
+		show(clipRetry)
+		var s net.Conn
+		var err error
+		if ln != nil {
+			raw, e := ln.Accept()
+			if e != nil {
+				return
+			}
+			if !raw.RemoteAddr().(*net.TCPAddr).IP.Equal(peer) {
+				raw.Close()
+				continue
+			}
+			c := tls.Server(raw, secure(key, true))
+			c.SetDeadline(time.Now().Add(4 * time.Second))
+			if c.HandshakeContext(ctx) != nil {
+				raw.Close()
+				continue
+			}
+			s = c
+		} else {
+			s, err = dial.DialContext(ctx, "tcp4", addr)
+		}
+		if err == nil {
+			pairedClipboard(ctx, s, ln != nil, pairKey, buttons, show)
+		}
+		show(clipRetry)
+		if ln == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(2 * time.Second):
+			}
+		}
+		select {
+		case <-buttons:
+		default:
+		}
+	}
+}

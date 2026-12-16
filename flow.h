@@ -12,3 +12,8 @@ int testInput(void);
 int testPasteboard(void);
 int showUpdate(const char *text,int confirm);
 void finishUpdate(void);
+void enqueueUI(void);
+void sharingEnded(int id,const char *msg);
+int connectScreen(int id,int peer,const char *name);
+void disconnectScreen(int id);
+void nearbyMenu(int id,const char *list);

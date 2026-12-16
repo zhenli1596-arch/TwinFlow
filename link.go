@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -159,11 +160,16 @@ func readReturns(c net.Conn, back func(uint16)) {
 	}
 }
 func transmitFrames(c net.Conn, frames <-chan frame) {
+	transmitFramesContext(context.Background(), c, frames)
+}
+func transmitFramesContext(ctx context.Context, c net.Conn, frames <-chan frame) {
 	t := time.NewTicker(350 * time.Millisecond)
 	defer t.Stop()
 	for {
 		var p frame
 		select {
+		case <-ctx.Done():
+			return
 		case p = <-frames:
 		case <-t.C:
 			p = frame{ping}

@@ -109,11 +109,7 @@ func exitFlow() {
 	}
 	removeTray()
 	win("KillTimer", ui.window, 1)
-	ui.serial++
 	ui.scan++
-	if ui.stopDial != nil {
-		ui.stopDial()
-	}
 	disconnect("已停止")
 	win("DestroyWindow", ui.window)
 }
@@ -162,6 +158,7 @@ func trayMenu() {
 			invoke(primaryID)
 		} else {
 			ui.Paused = true
+			stopNetwork()
 			ui.Status = "已暂停自动重连。点击连接即可恢复。"
 			redraw()
 		}

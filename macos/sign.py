@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / "dist"
+DIST = ROOT / "dist" / "TwinHID-driver"
 HID = "com.apple.developer.hid.virtual.device"
 APP = "com.apple.application-identifier"
 TEAM = "com.apple.developer.team-identifier"
@@ -92,12 +92,12 @@ def main():
         return
     dest = DIST / "TwinHID.app"
     if dest.exists() or dest.is_symlink():
-        raise ValueError("dist/TwinHID.app 已存在，请移走旧版后重试。")
+        raise ValueError("dist/TwinHID-driver/TwinHID.app 已存在，请移走旧版后重试。")
     with tempfile.TemporaryDirectory(dir=DIST) as temp:
         app = package(Path(temp), data, args.bundle_id, signer, ent)
         app.rename(dest)
     print("签名已验证。请在本机执行设备探测：")
-    print("./dist/TwinHID.app/Contents/MacOS/TwinHID --apple-hid --probe")
+    print("./dist/TwinHID-driver/TwinHID.app/Contents/MacOS/TwinHID --apple-hid --probe")
 
 
 if __name__ == "__main__":

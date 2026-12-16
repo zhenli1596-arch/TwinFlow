@@ -4,10 +4,8 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"net"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -15,8 +13,7 @@ import (
 )
 
 const (
-	wmUI        = 0x8010
-	wmClipboard = 0x8011
+	wmUI = 0x8010
 )
 
 type controls struct {
@@ -29,11 +26,8 @@ type controls struct {
 	devices                                 []nearby
 	selectedIP                              string
 	rec                                     bond
-	serial, scan                            int
-	c                                       *tls.Conn
-	cancel, stopDial                        context.CancelFunc
+	scan                                    int
 	confirm                                 chan bool
-	clipButtons                             chan struct{}
 	locked, sleeping, menuOpen              bool
 }
 
@@ -54,13 +48,21 @@ func readText(h uintptr) string {
 	return syscall.UTF16ToString(b[:])
 }
 func init() {
-	route = &remoteRoute{start: startRoute, stop: stopRoute, valid: validRoute, paint: paintRoute}
+	route = &remoteRoute{start: startRoute, stop: stopRoute, valid: validRoute, paint: paintRoute,
+		side:    func() edgeSide { return ui.Side },
+		blocked: func() bool { return connected == nil || connected.receiving },
+		send: func(p frame) {
+			if connected != nil {
+				connected.local(p)
+			}
+		},
+	}
 	panelRun = runPanel
 	panelFailure = func(e error) {
 		win("MessageBoxW", 0, uintptr(unsafe.Pointer(wide("无法打开 TwinFlow 窗口。\n"+e.Error()))), uintptr(unsafe.Pointer(wide("TwinFlow"))), 0x10)
 	}
 	panelLost = func() {
-		disconnect("已恢复 Windows 控制，正在等待 Mac 重新连接。")
+		disconnect("已恢复本机控制，正在等待对方重新连接。")
 		scan()
 	}
 }
@@ -71,12 +73,27 @@ func load() {
 	ui.Trusted = len(rec.Key) > 0
 	ui.Name = rec.Name
 	ui.IP = rec.Address
+	ui.Side = rec.Side
+	if !ui.Side.valid() {
+		ui.Side = leftEdge
+	}
+	ui.Listener = listenHere(rec, windowsOS, "") && ui.Trusted
+	ui.MyIP = ""
+	if nets := targets(); len(nets) != 0 {
+		ui.MyIP = nets[0].IP.String()
+	}
 	if e != nil {
 		ui.Status = "无法读取已保存的设备，请取消配对后重试。"
 	}
 }
 func scan() {
 	if ui.Scanning || ui.Waiting || ui.Connected || ui.Manual || ui.Blocked || ui.sleeping || ui.locked || tray.closing {
+		return
+	}
+	if network == nil && !ui.Paused {
+		watchWindows("")
+	}
+	if ui.Trusted {
 		return
 	}
 	ui.Scanning = true
@@ -109,15 +126,12 @@ func scan() {
 				ui.Name = devices[index].Name
 				ui.IP = devices[index].Address
 			}
-			if ui.Trusted && !ui.Paused && ui.IP != "" {
-				connect(true)
-			} else {
-				redraw()
-			}
+			redraw()
 		})
 	}()
 }
-func connect(auto bool) {
+
+func connect() {
 	if ui.Waiting || ui.Connected || ui.Blocked || ui.locked || ui.sleeping || tray.closing {
 		return
 	}
@@ -126,7 +140,7 @@ func connect(auto bool) {
 		addr = strings.TrimSpace(readText(ui.address))
 	}
 	if !lan(net.ParseIP(addr)) {
-		ui.Status = "请在此输入 Mac 显示的局域网 IPv4 地址。"
+		ui.Status = "请输入对方电脑的局域网 IPv4 地址。"
 		redraw()
 		return
 	}
@@ -134,144 +148,104 @@ func connect(auto bool) {
 	ui.Scanning = false
 	ui.Waiting = true
 	ui.Paused = false
-	ui.Status = "正在连接 Mac…"
-	if auto {
-		ui.Status = "正在自动重连已配对的 Mac…"
+	ui.Status = "正在连接对方…"
+	if ui.Listener {
+		ui.Status = "正在等待已配对的电脑连接…"
+		addr = ""
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	ui.stopDial = cancel
-	ui.serial++
-	token, window, rec := ui.serial, ui.window, ui.rec
+	watchWindows(addr)
 	redraw()
-	go func() {
-		defer cancel()
-		ask := func(ctx context.Context, name, pin string) bool {
-			ch := make(chan bool, 1)
-			dispatch(window, func() {
-				if token != ui.serial || ctx.Err() != nil {
-					return
-				}
-				ui.confirm = ch
-				ui.Pin = pin
-				ui.Name = name
-				ui.IP = addr
-				ui.Manual = false
-				ui.Status = "仅在两端数字完全一致时确认。配对后，打开应用将自动重连。"
-				redraw()
-				if win("IsWindowVisible", ui.window) == 0 {
-					win("ShowWindow", ui.window, 4)
-				}
-			})
-			select {
-			case ok := <-ch:
-				return ok
-			case <-ctx.Done():
-				return false
-			}
-		}
-		r := openSession(ctx, rec, addr, ask)
-		dispatch(window, func() {
-			if token != ui.serial {
-				if r.c != nil {
-					r.c.NetConn().Close()
-				}
+}
+
+func watchWindows(addr string) {
+	window := ui.window
+	dispatchUI := func(f func()) { dispatch(window, f) }
+	ask := func(ctx context.Context, name, pin string) bool {
+		choice := make(chan bool, 1)
+		dispatchUI(func() {
+			if ctx.Err() != nil {
 				return
 			}
+			ui.scan++
+			ui.Scanning = false
+			ui.Waiting = true
+			ui.confirm = choice
+			ui.Pin = pin
+			ui.Name = name
+			ui.Manual = false
+			ui.Status = "数字一致再确认。确认后，两台电脑可以互相控制键盘和鼠标。"
+			redraw()
+			if win("IsWindowVisible", ui.window) == 0 {
+				win("ShowWindow", ui.window, 4)
+			}
+		})
+		select {
+		case ok := <-choice:
+			return ok
+		case <-ctx.Done():
+			return false
+		}
+	}
+	startNetwork(peerUI{
+		platform: windowsOS, enqueue: dispatchUI, ask: ask,
+		status: func(b bond, msg string, finished bool) {
 			ui.confirm = nil
 			ui.Pin = ""
 			ui.Waiting = false
-			ui.stopDial = nil
-			if len(r.rec.Key) > 0 {
-				ui.Trusted = true
-				ui.rec = r.rec
-				ui.Name = r.rec.Name
-				ui.IP = r.rec.Address
+			load()
+			if finished {
+				stopNetwork()
+				ui.Paused = ui.Trusted
 			}
-			if r.err != nil {
-				ui.Status = r.err.Error()
-				if auto {
-					ui.Status = "等待已配对的 Mac 上线，将自动重试。"
-				}
-				redraw()
-				return
+			if !ui.Blocked {
+				ui.Status = msg
 			}
+			redraw()
+		},
+		online: func(b bond, d *duplex) desktop {
 			if !register(false) {
-				r.c.NetConn().Close()
-				ui.Status = "暂时无法接收鼠标，稍后自动重试。"
+				ui.Status = "无法监听屏幕边缘。"
 				redraw()
-				return
+				return nil
 			}
 			generation++
-			var current point
-			armed = win("GetCursorPos", uintptr(unsafe.Pointer(&current))) != 0 && current.x > 8
-			out = make(chan frame, 512)
-			ui.c = r.c
+			ui.confirm = nil
+			ui.Pin = ""
+			ui.Waiting = false
+			ui.scan++
+			ui.Scanning = false
 			ui.Connected = true
 			ui.Manual = false
-			ui.Status = "向左移出屏幕进入 Mac。最小化或关闭窗口后，仍可从托盘使用。"
-			go pump(ui.c, hwnd, generation)
-			go transmit(ui.c, hwnd, generation, out)
-			startClip(r.hello)
+			ui.Paused = false
+			ui.rec = b
+			ui.Name = b.Name
+			ui.IP = b.Address
+			ui.Peer = d.peer
+			ui.Trusted = true
+			ui.Listener = d.server
+			return &winScreen{}
+		},
+		offline: func() {
+			generation++
+			monitoring = false
+			armed = false
+			devices := [2]device{{1, 2, 1, 0}, {1, 6, 1, 0}}
+			win("RegisterRawInputDevices", uintptr(unsafe.Pointer(&devices)), 2, unsafe.Sizeof(devices[0]))
+			ui.Connected = false
+			ui.Receiving = false
+			ui.Clip = clipUnavailable
+			ui.Status = "已恢复本机控制，等待对方重新连接。"
 			redraw()
-		})
-	}()
+		},
+		clip: func(v clipView) { ui.Clip = v; redraw() },
+	}, addr)
 }
-func startClip(hello frame) {
-	port := le.Uint16(hello[1:])
-	if port < 1024 || hello[3] != clipProtocol {
-		ui.Clip = clipUnsupported
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	ui.cancel = cancel
-	ui.Clip = clipRetry
-	ui.clipButtons = make(chan struct{}, 1)
-	addr := net.JoinHostPort(ui.c.RemoteAddr().(*net.TCPAddr).IP.String(), strconv.Itoa(int(port)))
-	go clipboardSession(ctx, ui.window, generation, addr, clipKey(ui.c), ui.rec.Key, ui.clipButtons)
-}
-func clipboardSession(ctx context.Context, window, gen uintptr, addr string, key, pairKey []byte, buttons chan struct{}) {
-	show := func(v clipView) {
-		if ctx.Err() == nil {
-			win("PostMessageW", window, wmClipboard, uintptr(v), gen)
-		}
-	}
-	dial := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: secure(key, false)}
-	for ctx.Err() == nil {
-		s, e := dial.DialContext(ctx, "tcp4", addr)
-		if e == nil {
-			pairedClipboard(ctx, s, false, pairKey, buttons, show)
-		}
-		show(clipRetry)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(2 * time.Second):
-		}
-		select {
-		case <-buttons:
-		default:
-		}
-	}
-}
+
 func disconnect(msg string) {
-	if ui.c == nil {
-		return
-	}
-	generation++
-	restore(32768)
-	monitoring = false
-	armed = false
-	devices := [2]device{{1, 2, 1, 0}, {1, 6, 1, 0}}
-	win("RegisterRawInputDevices", uintptr(unsafe.Pointer(&devices)), 2, unsafe.Sizeof(devices[0]))
-	if ui.cancel != nil {
-		ui.cancel()
-		ui.cancel = nil
-	}
-	ui.c.NetConn().Close()
-	ui.c = nil
-	ui.Connected = false
-	ui.Clip = clipUnavailable
-	ui.clipButtons = nil
+	stopNetwork()
+	ui.Waiting = false
+	ui.confirm = nil
+	ui.Pin = ""
 	ui.Status = msg
 	redraw()
 }
@@ -301,24 +275,26 @@ func invoke(id int) {
 		ui.confirm <- id == primaryID
 		ui.confirm = nil
 		ui.Pin = ""
-		ui.Status = "正在等待 Mac 确认…"
+		ui.Status = "正在等待对方确认…"
 		redraw()
 		return
 	}
 	switch id {
 	case primaryID:
 		if ui.Waiting {
-			ui.serial++
-			ui.stopDial()
+			stopNetwork()
 			ui.Waiting = false
-			ui.Paused = true
 			ui.Status = "已取消连接，点击连接可继续。"
 			load()
+			ui.Paused = ui.Trusted
+			if !ui.Trusted && !ui.Manual {
+				scan()
+			}
 		} else if ui.Connected {
 			ui.Paused = true
 			disconnect("已暂停自动重连。点击连接即可恢复。")
 		} else {
-			connect(false)
+			connect()
 		}
 	case manualID:
 		ui.Manual = !ui.Manual
@@ -326,7 +302,8 @@ func invoke(id int) {
 		ui.Scanning = false
 		if ui.Manual {
 			ui.Paused = true
-			ui.Status = "在 Mac 的接收窗口中查看本机 IPv4，只需在这里输入一次。"
+			stopNetwork()
+			ui.Status = "请输入对方电脑显示的局域网 IPv4。"
 			redraw()
 			win("SetFocus", ui.address)
 			return
@@ -341,18 +318,19 @@ func invoke(id int) {
 		choose()
 	case clipID:
 		if ui.Connected && ui.Clip.clickable() {
-			select {
-			case ui.clipButtons <- struct{}{}:
-				ui.Clip = clipRetry
-			default:
-			}
+			toggleClip()
+			ui.Clip = clipRetry
+		}
+	case leftID, rightID, topID, bottomID:
+		if ui.Connected && !active && !ui.Receiving {
+			chooseSide(edgeSide(id - leftID + 1))
 		}
 	case forgetID:
 		wasPaused := ui.Paused
 		ui.Paused = true
 		ui.scan++
 		ui.Scanning = false
-		if win("MessageBoxW", ui.window, uintptr(unsafe.Pointer(wide("断开连接并移除本机配对记录？重新配对前，请在 Mac 也取消配对。"))), uintptr(unsafe.Pointer(wide("取消配对"))), 0x124) != 6 {
+		if win("MessageBoxW", ui.window, uintptr(unsafe.Pointer(wide("断开连接并移除本机配对记录？重新配对前，请在对方也取消配对。"))), uintptr(unsafe.Pointer(wide("取消配对"))), 0x124) != 6 {
 			ui.Paused = wasPaused
 			redraw()
 			return
@@ -368,7 +346,7 @@ func invoke(id int) {
 		ui.Manual = false
 		ui.Paused = false
 		ui.Clip = clipUnavailable
-		ui.Status = "已取消配对。请在 Mac 上也取消配对。"
+		ui.Status = "已取消配对。请在对方也取消配对。"
 		load()
 		scan()
 	}
@@ -381,22 +359,7 @@ func sessionChanged() {
 	if ui.sleeping || ui.locked {
 		ui.scan++
 		ui.Scanning = false
-		ui.serial++
-		if ui.stopDial != nil {
-			ui.stopDial()
-			ui.stopDial = nil
-		}
-		if ui.Waiting {
-			ui.Status = "连接已中断，解锁或唤醒后可继续。"
-		}
-		ui.Waiting = false
-		ui.confirm = nil
-		ui.Pin = ""
-		if ui.c != nil {
-			disconnect("已暂停，解锁或唤醒后恢复。")
-		} else {
-			redraw()
-		}
+		disconnect("已暂停，解锁或唤醒后恢复。")
 	} else if !ui.Paused {
 		scan()
 	}
@@ -467,7 +430,19 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		default:
 		}
 		return 0
+	case 0x7e: // WM_DISPLAYCHANGE: keep coordinates and the confinement box consistent.
+		if ui.Connected {
+			disconnect("主屏已更改，正在重连…")
+			scan()
+		}
+		return 0
 	case 0x113:
+		if w == repeatTimer && connected != nil && connected.receiving {
+			if s, ok := connected.screen.(*winScreen); ok && !s.kb.tick(time.Now()) {
+				connected.cancel()
+			}
+			return 0
+		}
 		if w != 1 {
 			return 0
 		}
@@ -519,12 +494,6 @@ func panelProc(h, id, w, l uintptr) uintptr {
 			theme()
 			redraw()
 		}
-	case wmClipboard:
-		if l == generation && ui.c != nil {
-			ui.Clip = clipView(w)
-			redraw()
-		}
-		return 0
 	case 16:
 		if tray.added {
 			win("ShowWindow", h, 0)
@@ -593,7 +562,7 @@ func runPanel(inst uintptr) error {
 	var msg message
 	for int32(win("GetMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0)) > 0 {
 		if msg.wnd == ui.address && msg.id == 0x100 && msg.w == 13 {
-			connect(false)
+			connect()
 			continue
 		}
 		if msg.wnd != hwnd && msg.id >= 0x100 && msg.id <= 0x109 && win("IsWindowVisible", ui.window) != 0 && win("IsDialogMessageW", ui.window, uintptr(unsafe.Pointer(&msg))) != 0 {

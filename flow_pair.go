@@ -22,7 +22,25 @@ import (
 	"unicode"
 )
 
+// The TCP listener is fixed at pairing time. It has no special input privileges.
+type networkRole byte
+
+const (
+	legacyRole networkRole = iota
+	dialRole
+	listenRole
+)
+
+func roleFor(server bool) networkRole {
+	if server {
+		return listenRole
+	}
+	return dialRole
+}
+
 type bond struct {
+	Role    networkRole `json:",omitempty"`
+	Side    edgeSide    `json:",omitempty"`
 	Name    string
 	Address string
 	Key     []byte
@@ -80,7 +98,7 @@ func loadBondLocked() (bond, error) {
 		return bond{}, e
 	}
 	var rec bond
-	if json.Unmarshal(b, &rec) != nil || len(rec.Key) != 32 || !lan(net.ParseIP(rec.Address)) || rec.Name == "" || deviceName(rec.Name) != rec.Name {
+	if json.Unmarshal(b, &rec) != nil || rec.Role > listenRole || len(rec.Key) != 32 || !lan(net.ParseIP(rec.Address)) || rec.Name == "" || deviceName(rec.Name) != rec.Name {
 		return bond{}, errors.New("配对记录不可用")
 	}
 	if rec.Clip > clipOn {
@@ -155,7 +173,7 @@ type confirmation func(context.Context, string, string) bool
 
 var rejected = errors.New("配对未完成，请在两台设备上核对并确认数字")
 
-const pairProtocol = "twinflow-pair-3"
+const pairProtocol = "twinflow-pair-4"
 
 // The first TLS channel is for comparison only. It can never carry input.
 // Publish commitments before revealing nonces so neither peer can choose
@@ -214,7 +232,7 @@ func pairChannel(ctx context.Context, raw net.Conn, server bool, local string, a
 	if server {
 		input = append(other[:], me[:]...)
 	}
-	material, e := state.ExportKeyingMaterial("TwinFlow compared pairing v3", input, 36)
+	material, e := state.ExportKeyingMaterial("TwinFlow compared pairing v4", input, 36)
 	if e != nil {
 		return bond{}, e
 	}
@@ -247,18 +265,18 @@ func pairChannel(ctx context.Context, raw net.Conn, server bool, local string, a
 	case <-verify.Done():
 		return bond{}, rejected
 	}
-	return bond{Name: name, Key: material[4:]}, nil
+	return bond{Name: name, Key: material[4:], Role: roleFor(server)}, nil
 }
 
 func linkTLS(key []byte, server bool) *tls.Config {
 	cfg := secure(key, server)
-	cfg.NextProtos = []string{"twinflow-control-3"}
+	cfg.NextProtos = []string{"twinflow-control-4"}
 	return cfg
 }
 
 const discoverPort = 49382
-const probe = "TwinFlow/3?"
-const answer = "TwinFlow/3!"
+const probe = "TwinFlow/4?"
+const answer = "TwinFlow/4!"
 
 type nearby struct{ Name, Address string }
 

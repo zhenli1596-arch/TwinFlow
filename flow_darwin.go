@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CFLAGS: -fblocks -fobjc-arc
-#cgo LDFLAGS: -framework Cocoa -framework ApplicationServices
+#cgo LDFLAGS: -framework Cocoa -framework ApplicationServices -framework Carbon
 #include <stdlib.h>
 #include "flow.h"
 */
@@ -12,14 +12,11 @@ import "C"
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"fmt"
-	"net"
 	"os"
 	"runtime"
 	"strings"
 	"sync"
-	"time"
 	"unsafe"
 )
 
@@ -38,22 +35,23 @@ func main() {
 			fmt.Fprintln(os.Stderr, "CGEvent check failed:", int(result))
 			os.Exit(1)
 		}
-		fmt.Println("CGEvent OK: constant pointer speed, click, drag, wheel direction, trackpad bypass, edge heights, Ctrl/Win swap, copy/paste, key repeat, release and disconnect. No events posted.")
+		fmt.Println("CGEvent OK: constant pointer speed, click, drag, wheel direction, trackpad bypass, four edges, Mac key translation, Ctrl/Win swap, copy/paste, key repeat, release and disconnect. No events posted.")
 		return
 	}
 	C.runApp()
 }
 
 // Called only by AppKit's main thread.
-var stop context.CancelFunc
-
+//
 //export stopShare
-func stopShare() {
-	if stop != nil {
-		stop()
-		stop = nil
-	}
-}
+func stopShare() { stopNetwork() }
+
+var macQueue = make(chan func(), 128)
+
+func macUI(f func()) { macQueue <- f; C.enqueueUI() }
+
+//export macDispatch
+func macDispatch() { (<-macQueue)() }
 
 func protect(data []byte, seal bool) ([]byte, error) { return data, nil }
 
@@ -79,12 +77,67 @@ func forgetDevice() C.int {
 }
 
 //export startShare
-func startShare(id C.int) {
-	stopShare()
-	ctx, cancel := context.WithCancel(context.Background())
-	stop = cancel
-	go serve(ctx, int(id))
+func startShare(id C.int, addr *C.char) {
+	q := quartz(id)
+	target := ""
+	if addr != nil {
+		target = C.GoString(addr)
+	}
+	rec, _ := loadBond()
+	msg := "等待对方选择这台电脑，也可点「选择设备」主动连接。"
+	if len(rec.Key) > 0 {
+		msg = "正在重连 " + rec.Name + "…"
+	}
+	if target != "" {
+		msg = "正在连接…"
+	}
+	var ips []string
+	for _, n := range targets() {
+		ips = append(ips, n.IP.String())
+	}
+	q.status(msg + "\n本机 IPv4   " + strings.Join(ips, "   "))
+	startNetwork(peerUI{
+		platform: macOS, enqueue: macUI, ask: q.confirm,
+		status: func(b bond, msg string, finished bool) {
+			if finished {
+				message := C.CString(msg)
+				C.sharingEnded(id, message)
+				C.free(unsafe.Pointer(message))
+				return
+			}
+			q.status(msg)
+		},
+		online: func(b bond, d *duplex) desktop {
+			name := C.CString(b.Name)
+			defer C.free(unsafe.Pointer(name))
+			if C.connectScreen(id, C.int(d.peer), name) == 0 {
+				return nil
+			}
+			return q
+		},
+		offline: func() { C.disconnectScreen(id); q.clip(clipUnavailable) },
+		clip:    q.clip,
+	}, target)
 }
+
+//export searchPeers
+func searchPeers(id C.int) {
+	go func() {
+		var items []string
+		for _, d := range discover(bond{}) {
+			items = append(items, d.Address+" "+d.Name)
+		}
+		list := C.CString(strings.Join(items, "\n"))
+		defer C.free(unsafe.Pointer(list))
+		C.nearbyMenu(id, list)
+	}()
+}
+
+//export setLayout
+func setLayout(side C.int) { chooseSide(edgeSide(side)) }
+
+//export flipClip
+func flipClip() { toggleClip() }
 
 var approval struct {
 	sync.Mutex
@@ -149,117 +202,82 @@ func (q quartz) report(key bool, b []byte) error {
 	}
 	return q.post(3, le.Uint64(a[:]))
 }
-func serve(ctx context.Context, id int) {
-	q := quartz(id)
-	rec, err := loadBond()
-	if err != nil {
-		q.status("无法读取配对记录。请停止接收并取消配对。")
+func (q quartz) home(ratio int)       { _ = q.post(5, uint64(ratio)) }
+func (q quartz) placed(side edgeSide) { _ = q.post(6, uint64(side)) }
+func (q quartz) scrollPixels(v, h int16) error {
+	return q.post(7, uint64(uint16(v))|uint64(uint16(h))<<16)
+}
+
+var macState inputs
+
+// macMotion is only called at the main display boundary, before control moves.
+//
+//export macMotion
+func macMotion(x, y, dx, dy, w, h C.int, arm *C.int) C.int {
+	d := connected
+	if d == nil || d.sending || d.receiving {
+		return -1
+	}
+	armed := *arm != 0
+	pos, cross := d.side.crossing(&armed, int(x), int(y), int(dx), int(dy), int(w), int(h))
+	*arm = 0
+	if armed {
+		*arm = 1
+	}
+	if !cross {
+		return -1
+	}
+	return C.int(edgeRatio(pos, d.side.span(int(w), int(h))))
+}
+
+// Only locally generated events from the temporary handoff tap reach here.
+//
+//export macForward
+func macForward(kind, a, b C.int) {
+	l := connected
+	if l == nil {
 		return
 	}
-	ln, e := net.Listen("tcp4", ":"+port)
-	if e != nil {
-		q.status("无法监听，请检查端口 49381")
-		return
-	}
-	defer ln.Close()
-	defer context.AfterFunc(ctx, func() { ln.Close() })()
-	var advertise context.CancelFunc
-	var finished chan struct{}
-	restart := func() {
-		if advertise != nil {
-			advertise()
-			<-finished
-		}
-		adv, cancel := context.WithCancel(ctx)
-		advertise = cancel
-		finished = make(chan struct{})
-		go func(b bond, done chan struct{}) { defer close(done); announce(adv, b) }(rec, finished)
-	}
-	restart()
-	defer func() { advertise() }()
-	for ctx.Err() == nil {
-		var ips []string
-		for _, n := range targets() {
-			ips = append(ips, n.IP.String())
-		}
-		msg := "等待 Windows 选择这台 Mac。请在两端核对数字。"
-		if len(rec.Key) > 0 {
-			msg = "等待 " + rec.Name + " 自动连接…"
-		}
-		if len(ips) == 0 {
-			msg = "请先连接私人局域网。"
-		}
-		q.status(msg + "\n本机 IPv4   " + strings.Join(ips, "   "))
-		raw, e := ln.Accept()
-		if e != nil {
+	var f frame
+	switch int(kind) {
+	case 1:
+		macState = inputs{}
+		f = position(enter, int(a))
+	case 2:
+		macState = inputs{}
+		f = frame{leave}
+	case 3:
+		f = macState.move(int(a), int(b), 0, 0)
+	case 4:
+		if a < 0 || a > 4 {
 			return
 		}
-		peer := raw.RemoteAddr().(*net.TCPAddr).IP
-		ip := raw.LocalAddr().(*net.TCPAddr).IP
-		if !lan(ip) || !neighbors(peer, targets()) {
-			raw.Close()
-			continue
+		shift := uint(a) * 2
+		if b == 0 {
+			shift++
 		}
-		closeOnStop := context.AfterFunc(ctx, func() { raw.Close() })
-		if len(rec.Key) == 0 {
-			next, e := pairChannel(ctx, raw, true, myName(), q.confirm)
-			closeOnStop()
-			if e == nil && ctx.Err() == nil {
-				next.Address = peer.String()
-				if storeBond(ctx, next) != nil {
-					q.status("保存配对失败，请在两端取消后重试。")
-					return
-				}
-				rec = next
-				restart()
-			}
-			continue
+		f = macState.move(0, 0, 1<<shift, 0)
+	case 5:
+		f = frame{mouse, macState.buttons, 0, 0, 0, 0, byte(a), byte(b)}
+	case 6:
+		var ok bool
+		if f, ok = macState.usage(byte(a), b != 0); !ok {
+			return
 		}
-		c := tls.Server(raw, linkTLS(rec.Key, true))
-		c.SetDeadline(time.Now().Add(5 * time.Second))
-		if c.HandshakeContext(ctx) == nil && ctx.Err() == nil {
-			session, end := context.WithCancel(ctx)
-			hello := frame{ready}
-			q.status("已连接  " + rec.Name + "    ·    F12 返回 Windows")
-			cl, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: ip})
-			var done chan struct{}
-			if err == nil {
-				hello[3] = clipProtocol
-				le.PutUint16(hello[1:], uint16(cl.Addr().(*net.TCPAddr).Port))
-				done = make(chan struct{})
-				go func() {
-					defer close(done)
-					acceptClip(session, cl, peer, clipKey(c), rec.Key, q)
-				}()
-			} else {
-				q.clip(clipUnsupported)
-			}
-			receiveWithReady(c, q, hello)
-			end()
-			if done != nil {
-				<-done
-			}
-			q.clip(clipUnavailable)
+	case 7:
+		f = macState.keyboardReport()
+		if f[3] < 4 {
+			return
 		}
-		raw.Close()
-		closeOnStop()
-	}
-}
-
-var macClip struct {
-	sync.Mutex
-	buttons chan struct{}
-}
-
-//export flipClip
-func flipClip() {
-	macClip.Lock()
-	defer macClip.Unlock()
-	select {
-	case macClip.buttons <- struct{}{}:
+	case 8:
+		f = position(preciseScroll, min(32767, max(-32767, int(a))))
+		le.PutUint16(f[3:], uint16(min(32767, max(-32767, int(b)))))
 	default:
+		return
 	}
+	l.local(f)
 }
+
 func (q quartz) clip(v clipView) {
 	message := C.CString(v.message())
 	defer C.free(unsafe.Pointer(message))
@@ -276,40 +294,6 @@ func (q quartz) clip(v clipView) {
 	C.clipStatus(C.int(q), C.int(enabled), C.int(checked), message)
 }
 
-func acceptClip(ctx context.Context, l *net.TCPListener, peer net.IP, key, pairKey []byte, q quartz) {
-	defer l.Close()
-	defer context.AfterFunc(ctx, func() { l.Close() })()
-	q.clip(clipRetry)
-	for ctx.Err() == nil {
-		r, e := l.Accept()
-		if e != nil {
-			return
-		}
-		if !r.RemoteAddr().(*net.TCPAddr).IP.Equal(peer) {
-			r.Close()
-			continue
-		}
-		c := tls.Server(r, secure(key, true))
-		c.SetDeadline(time.Now().Add(4 * time.Second))
-		if c.HandshakeContext(ctx) != nil {
-			r.Close()
-			continue
-		}
-		buttons := make(chan struct{}, 1)
-		macClip.Lock()
-		macClip.buttons = buttons
-		macClip.Unlock()
-		pairedClipboard(ctx, c, true, pairKey, buttons, q.clip)
-		macClip.Lock()
-		if macClip.buttons == buttons {
-			macClip.buttons = nil
-		}
-		macClip.Unlock()
-		if ctx.Err() == nil {
-			q.clip(clipRetry)
-		}
-	}
-}
 func clipVersion() int64 { return int64(C.clipVersion()) }
 func clipRead() (byte, []byte) {
 	var ptr unsafe.Pointer

@@ -7,7 +7,11 @@
 typedef struct { double velocity, last, fraction; } Axis;
 static double glide(double v,double smooth) {
     double fast=fmax(0,fabs(v)-1);
-    return v+copysign(smooth*2*fast*fast/(fast+2),v);
+    // A single notch never reaches this range. Closely spaced notches
+    // accumulate enough speed to pick up additional gain smoothly.
+    double burst=fmax(0,fabs(v)-1.5);
+    double extra=2*fast*fast/(fast+2)+3*burst*burst/(burst+1);
+    return v+copysign(smooth*extra,v);
 }
 static int scrollStep(Axis *a,int steps,double now,double pixels,double smooth) {
     double input=pixels<0?-(double)steps:steps;
@@ -30,7 +34,11 @@ static int scrollStep(Axis *a,int steps,double now,double pixels,double smooth) 
     double limit=fmin(16,2400/(unit*(1+2*smooth)));
     a->velocity=fmax(-limit,fmin(limit,next+input));
     a->last=now;
-    distance+=input*lead;
+    // Give a fast burst more distance while the wheel is moving. Round the
+    // extra pixels separately so they do not alter the coast's remainder.
+    double burst=fmax(0,fabs(a->velocity)-2);
+    double extra=round(input*unit*smooth*burst/(burst+1));
+    distance+=input*lead+extra;
     int n=(int)lround(fmax(-2400,fmin(2400,distance)));
     a->fraction=a->velocity&&fabs(distance)<2400?distance-n:0;
     return n;

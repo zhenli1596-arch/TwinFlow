@@ -1,0 +1,180 @@
+// AppKit thread only. Register for pointer motion on a trusted connection.
+// The separate key and button tap exists only while sending to the peer.
+#import <Carbon/Carbon.h>
+
+static CFMachPortRef boundaryTap,sendTap;
+static BOOL cursorHidden,sendSwap;
+static void showDirection(void){
+    if(!linked)return;
+    NSString *direction=@[@"左",@"右",@"上",@"下"][side-1];
+    NSString *summary=sending?@"正在控制对方   ·   F12 返回本机":
+        remote?@"对方正在控制本机":[NSString stringWithFormat:@"向%@移出主屏即可跨屏   ·   F12 返回",direction];
+    info.stringValue=[NSString stringWithFormat:@"已连接  %@  ·  %@\n%@",peerName,peerMac?@"Mac":@"Windows",summary];
+    statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":@"";
+    statusItem.button.toolTip=summary;
+    layoutChoice.enabled=!sending&&!remote;
+}
+static void discardTap(CFMachPortRef *port){
+    if(*port){CFMachPortInvalidate(*port);CFRelease(*port);*port=NULL;}
+}
+static BOOL installTap(CFMachPortRef *port,CGEventMask mask,CGEventTapCallBack handler){
+    *port=CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,kCGEventTapOptionDefault,mask,handler,NULL);
+    if(!*port)return NO;
+    CFRunLoopSourceRef src=CFMachPortCreateRunLoopSource(NULL,*port,0);
+    if(!src){discardTap(port);return NO;}
+    CFRunLoopAddSource(CFRunLoopGetMain(),src,kCFRunLoopCommonModes);
+    CFRelease(src);
+    return YES;
+}
+static void returnHome(int ratio){
+    if(!sending)return;
+    sending=NO;armed=0;
+    discardTap(&sendTap);
+    CGWarpMouseCursorPosition(borderPoint(ratio,4));
+    if(cursorHidden)CGDisplayShowCursor(CGMainDisplayID());
+    cursorHidden=NO;
+    showDirection();
+}
+static void yieldControl(void){
+    if(!sending)return;
+    macForward(2,0,0);
+    returnHome(32768);
+}
+static int usbKey(int code){
+    if(code<0||code>127)return -1;
+    for(int k=4;k<232;k++)if(macKey(k)==code)return k;
+    return -1;
+}
+static int modifierUsage(int k,BOOL swap){
+    if(!swap||k<224||k>231)return k;
+    return ((k&3)==0||(k&3)==3)?k^3:k;
+}
+static BOOL ownEvent(CGEventRef e){
+    return CGEventGetIntegerValueField(e,kCGEventSourceUserData)==tag||
+           CGEventGetIntegerValueField(e,kCGEventSourceUnixProcessID)>0;
+}
+static CGEventRef forwardTap(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void *ctx){
+    if(t==kCGEventTapDisabledByTimeout||t==kCGEventTapDisabledByUserInput){
+        yieldControl();return e;
+    }
+    if(!sending||ownEvent(e))return e;
+    if(IsSecureEventInputEnabled()){yieldControl();return e;}
+    if(t==kCGEventKeyDown||t==kCGEventKeyUp||t==kCGEventFlagsChanged){
+        int k=usbKey((int)CGEventGetIntegerValueField(e,kCGKeyboardEventKeycode));
+        if(k==69){if(t==kCGEventKeyDown)yieldControl();return NULL;}
+        if(k<4)return e;
+        if(t==kCGEventFlagsChanged){
+            static const int masksBySide[]={NX_DEVICELCTLKEYMASK,NX_DEVICELSHIFTKEYMASK,
+                NX_DEVICELALTKEYMASK,NX_DEVICELCMDKEYMASK,NX_DEVICERCTLKEYMASK,
+                NX_DEVICERSHIFTKEYMASK,NX_DEVICERALTKEYMASK,NX_DEVICERCMDKEYMASK};
+            if(k==57){macForward(6,k,1);macForward(6,k,0);}
+            else if(k>=224)macForward(6,modifierUsage(k,sendSwap),(CGEventGetFlags(e)&masksBySide[k-224])!=0);
+            else return e;
+        }else if(!CGEventGetIntegerValueField(e,kCGKeyboardEventAutorepeat)){
+            macForward(6,modifierUsage(k,sendSwap),t==kCGEventKeyDown);
+        }
+        return NULL;
+    }
+    if(t==kCGEventScrollWheel){
+        if(discreteWheel(e)){
+            int v=localStep(CGEventGetIntegerValueField(e,kCGScrollWheelEventDeltaAxis1));
+            int h=localStep(CGEventGetIntegerValueField(e,kCGScrollWheelEventDeltaAxis2));
+            @autoreleasepool {
+                NSEvent *event=[NSEvent eventWithCGEvent:e];
+                int sign=event.isDirectionInvertedFromDevice?-1:1;
+                macForward(5,v*sign,-h*sign);
+            }
+        }else{
+            int v=(int)CGEventGetIntegerValueField(e,kCGScrollWheelEventPointDeltaAxis1);
+            int h=(int)CGEventGetIntegerValueField(e,kCGScrollWheelEventPointDeltaAxis2);
+            if(v||h)macForward(8,v,h);
+        }
+        return NULL;
+    }
+    if(t==kCGEventLeftMouseDragged||t==kCGEventRightMouseDragged||t==kCGEventOtherMouseDragged){
+        int dx=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX);
+        int dy=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY);
+        if(dx||dy)macForward(3,dx,dy);
+        return NULL;
+    }
+    int b=(int)CGEventGetIntegerValueField(e,kCGMouseEventButtonNumber);
+    if(b<0||b>4)return e;
+    macForward(4,b,t==kCGEventLeftMouseDown||t==kCGEventRightMouseDown||t==kCGEventOtherMouseDown);
+    return NULL;
+}
+static BOOL takeControl(int ratio){
+    if(IsSecureEventInputEnabled()||NSApp.modalWindow)return NO;
+    for(int b=0;b<5;b++)if(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState,b))return NO;
+    for(int k=0;k<128;k++)if(k!=57&&CGEventSourceKeyState(kCGEventSourceStateHIDSystemState,k))return NO;
+    CGEventMask mask=CGEventMaskBit(kCGEventKeyDown)|CGEventMaskBit(kCGEventKeyUp)|CGEventMaskBit(kCGEventFlagsChanged)|
+        CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventLeftMouseUp)|CGEventMaskBit(kCGEventLeftMouseDragged)|
+        CGEventMaskBit(kCGEventRightMouseDown)|CGEventMaskBit(kCGEventRightMouseUp)|CGEventMaskBit(kCGEventRightMouseDragged)|
+        CGEventMaskBit(kCGEventOtherMouseDown)|CGEventMaskBit(kCGEventOtherMouseUp)|CGEventMaskBit(kCGEventOtherMouseDragged)|
+        CGEventMaskBit(kCGEventScrollWheel);
+    if(!installTap(&sendTap,mask,forwardTap)){
+        info.stringValue=@"无法转发键鼠，请检查辅助功能和输入监控权限。";return NO;
+    }
+    memset(axes[0],0,sizeof axes[0]);
+    memset(gestures[0],0,sizeof gestures[0]);
+    sendSwap=!peerMac&&swapCtrlWin;
+    cursorHidden=CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
+    sending=YES;
+    showDirection();
+    macForward(1,ratio,0);
+    return YES;
+}
+static CGEventRef onMotion(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void *ctx){
+    if(t==kCGEventTapDisabledByTimeout||t==kCGEventTapDisabledByUserInput){
+        yieldControl();if(boundaryTap)CGEventTapEnable(boundaryTap,true);return e;
+    }
+    if(!linked||remote||ownEvent(e))return e;
+    int dx=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX);
+    int dy=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY);
+    if(sending){
+        if(dx||dy)macForward(3,dx,dy);
+        return NULL;
+    }
+    CGRect r=screen();
+    CGPoint p=CGEventGetLocation(e);
+    int x=(int)floor(p.x-r.origin.x),y=(int)floor(p.y-r.origin.y);
+    int w=(int)r.size.width,h=(int)r.size.height;
+    if(CGDisplayIsMain(CGMainDisplayID())&&CGDisplayIsActive(CGMainDisplayID())){
+        // A tap may observe a pre-clamped point on a fast report.
+        if(!CGRectContainsPoint(r,p) && NSScreen.screens.count>1)return e;
+        x=MAX(0,MIN(w-1,x)); y=MAX(0,MIN(h-1,y));
+        int ratio=macMotion(x,y,dx,dy,w,h,&armed);
+        if(ratio>=0 && takeControl(ratio))return NULL;
+    }
+    return e;
+}
+int connectScreen(int id,int peer,const char *name){
+    if(!sharing||session!=id)return 0;
+    if(!installTap(&boundaryTap,CGEventMaskBit(kCGEventMouseMoved),onMotion)){
+        info.stringValue=@"无法监听屏幕边缘，请为 TwinFlow 允许辅助功能和输入监控。";
+        return 0;
+    }
+    linked=YES;peerMac=peer==1;peerName=[NSString stringWithUTF8String:name];
+    findPeer.enabled=NO;
+    return 1;
+}
+void disconnectScreen(int id){
+    if(session!=id)return;
+    returnHome(32768);
+    if(remote)resetRemote();
+    linked=NO;armed=0;
+    discardTap(&boundaryTap);discardTap(&sendTap);
+    statusItem.button.title=@"";
+    statusItem.button.toolTip=@"TwinFlow";
+    layoutChoice.enabled=NO;
+    findPeer.enabled=bondState()==0;
+    if(sharing)info.stringValue=@"等待对方重新连接…";
+}
+static void sendingTick(double time){
+    static double last;
+    if(!sending||time-last<.05)return;
+    last=time;
+    if(!sendTap||!CGEventTapIsEnabled(sendTap)||!boundaryTap||!CGEventTapIsEnabled(boundaryTap)||IsSecureEventInputEnabled()){
+        yieldControl();return;
+    }
+    macForward(7,0,0);
+}

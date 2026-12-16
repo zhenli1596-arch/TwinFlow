@@ -57,10 +57,13 @@ var active, armed bool
 // TwinFlow supplies a visible, non-activating remote control indicator.
 // The separate TwinHID prototype uses foreground Raw Input as before.
 type remoteRoute struct {
-	start func(row int32, height int) bool
-	stop  func()
-	valid func() bool
-	paint func()
+	start   func(row int32, height int) bool
+	stop    func()
+	valid   func() bool
+	paint   func()
+	side    func() edgeSide
+	blocked func() bool
+	send    func(frame)
 }
 
 var route *remoteRoute
@@ -88,6 +91,10 @@ func register(remote bool) bool {
 	return ok
 }
 func post(f frame) {
+	if route != nil {
+		route.send(f)
+		return
+	}
 	select {
 	case out <- f:
 	default:
@@ -99,6 +106,13 @@ func screenHeight() int {
 		height = h
 	}
 	return height
+}
+func monitorSize() (int, int) { return int(win("GetSystemMetrics", 0)), screenHeight() }
+func neighbour() edgeSide {
+	if route != nil {
+		return route.side()
+	}
+	return leftEdge
 }
 func confine(x, y int32) bool {
 	box := rect{x, y, x + 1, y + 1}
@@ -115,19 +129,21 @@ func restore(y int) {
 	if route != nil {
 		route.stop()
 	}
-	row := int32(edgeRow(y, screenHeight()))
+	w, h := monitorSize()
+	side := neighbour()
+	x, row := side.point(edgeRow(y, side.span(w, h)), 4, w, h)
 	// Move the confinement rectangle to the return point before releasing it.
 	// Never unhide the cursor in the old parking spot during a focus change.
 	if route != nil || (previous != 0 && win("GetForegroundWindow") == hwnd) {
-		confine(4, row)
+		confine(int32(x), int32(row))
 	}
 	win("ClipCursor", 0)
-	placed := win("SetCursorPos", 4, uintptr(row)) != 0
+	placed := win("SetCursorPos", uintptr(x), uintptr(row)) != 0
 	var actual point
 	if !placed || win("GetCursorPos", uintptr(unsafe.Pointer(&actual))) == 0 ||
-		(actual.x <= 4 && (actual.y < row-1 || actual.y > row+1)) {
+		(int(actual.x) != x || int(actual.y) != row) {
 		win("ClipCursor", 0)
-		win("SetCursorPos", 4, uintptr(row))
+		win("SetCursorPos", uintptr(x), uintptr(row))
 	}
 	win("ShowCursor", 1)
 	win("ShowWindow", hwnd, 0)
@@ -149,7 +165,9 @@ func take(row int32) {
 			return
 		}
 	}
-	h := screenHeight()
+	w, screenH := monitorSize()
+	side := neighbour()
+	h := side.span(w, screenH)
 	row = min(int32(h-1), max(0, row))
 	y := edgeRatio(int(row), h)
 	if route != nil {
@@ -172,7 +190,8 @@ func take(row int32) {
 	}
 	active = true
 	win("ShowCursor", 0)
-	if !confine(2, row) {
+	px, py := side.point(int(row), 2, w, screenH)
+	if !confine(int32(px), int32(py)) {
 		restore(y)
 		return
 	}
@@ -213,9 +232,15 @@ func raw(handle uintptr) {
 	}
 	x, y := int(int32(le.Uint32(d[12:]))), int(int32(le.Uint32(d[16:])))
 	if !active {
+		if route != nil && route.blocked() {
+			return
+		}
 		var pt point
-		if win("GetCursorPos", uintptr(unsafe.Pointer(&pt))) != 0 && crossesLeft(&armed, pt.x, x) {
-			take(pt.y)
+		if win("GetCursorPos", uintptr(unsafe.Pointer(&pt))) != 0 {
+			w, h := monitorSize()
+			if along, ok := neighbour().crossing(&armed, int(pt.x), int(pt.y), x, y, w, h); ok {
+				take(int32(along))
+			}
 		}
 		return
 	}
@@ -264,7 +289,7 @@ func callback(h, id, w, l uintptr) uintptr {
 		raw(l)
 	case wmTimer:
 		// Confirm an ordinary key is still held even on keyboards which don't
-		// send repeated make codes. The Mac owns repeat timing.
+		// send repeated make codes. The receiving computer owns repeat timing.
 		if w == heldTimer && active && route != nil {
 			if !route.valid() {
 				returnLocal()

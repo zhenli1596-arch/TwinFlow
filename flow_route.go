@@ -67,7 +67,7 @@ func (i *inputs) routedKey(vk, scan, flags uint32) (frame, bool) {
 	return i.remoteKey(uint16(scan), bits)
 }
 
-// While control is on the Mac, only motion comes from Raw Input. Convert
+// While control is on the peer, only motion comes from Raw Input. Convert
 // other physical mouse actions to the same button and wheel representation.
 func (i *inputs) routedMouse(message, data uint32) (frame, bool) {
 	var flags uint16
@@ -100,9 +100,12 @@ func (i *inputs) routedMouse(message, data uint32) (frame, bool) {
 func trayTip(v panelState, remote bool) string {
 	switch {
 	case v.Connected && remote:
-		return "TwinFlow · 正在控制 Mac · F12 返回"
+		return "TwinFlow · 正在控制对方 · F12 返回"
 	case v.Connected:
-		return "TwinFlow · 已连接 · 向左进入 Mac"
+		if v.Receiving {
+			return "TwinFlow · 对方正在控制本机"
+		}
+		return "TwinFlow · 已连接 · 向" + v.Side.label() + "进入对方屏幕"
 	case v.Pin != "":
 		return "TwinFlow · 请打开窗口确认配对"
 	case v.Paused:
@@ -110,7 +113,7 @@ func trayTip(v panelState, remote bool) string {
 	case v.Waiting:
 		return "TwinFlow · 正在连接"
 	case v.Trusted:
-		return "TwinFlow · 等待 Mac 自动连接"
+		return "TwinFlow · 等待对方自动连接"
 	default:
 		return "TwinFlow · 未连接"
 	}

@@ -23,7 +23,7 @@ func TestHandoffGate(t *testing.T) {
 		want   string
 	}{
 		{panelState{}, false, "未连接"}, {panelState{Pin: "12345678"}, false, "确认配对"},
-		{panelState{Trusted: true}, false, "等待 Mac"}, {panelState{Trusted: true, Paused: true}, false, "已暂停"},
+		{panelState{Trusted: true}, false, "等待对方"}, {panelState{Trusted: true, Paused: true}, false, "已暂停"},
 		{panelState{Connected: true}, false, "向左"}, {panelState{Connected: true}, true, "F12"},
 	} {
 		if tip := trayTip(v.panel, v.remote); !strings.Contains(tip, v.want) || strings.Contains(tip, "12345678") {
@@ -58,6 +58,9 @@ func TestRouteEvents(t *testing.T) {
 		{0xa2, 29, 0, frame{keyboard, 1}}, {'C', 46, 0, frame{keyboard, 1, 0, 6}},
 		{'C', 46, 0x80, frame{keyboard, 1}}, {0xa2, 29, 0x80, frame{keyboard}},
 		{0xa3, 29, 1, frame{keyboard, 16}}, {0xa3, 29, 0x81, frame{keyboard}},
+		{0xa1, 0x36, 0, frame{keyboard, 32}}, {0xa0, 0x2a, 0, frame{keyboard, 34}},
+		{0xa0, 0x2a, 0x80, frame{keyboard, 32}}, {'A', 0x1e, 0, frame{keyboard, 32, 0, 4}},
+		{'A', 0x1e, 0x80, frame{keyboard, 32}}, {0xa1, 0x36, 0x80, frame{keyboard}},
 		{0x25, 75, 1, frame{keyboard, 0, 0, 80}}, {0x25, 75, 0x81, frame{keyboard}},
 		{0x7b, 88, 0, frame{leave}},
 	} {

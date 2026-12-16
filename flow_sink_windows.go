@@ -1,0 +1,111 @@
+//go:build flow
+
+package main
+
+import (
+	"errors"
+	"time"
+	"unsafe"
+)
+
+// INPUT on Windows x64. The union is aligned to an 8-byte pointer.
+// Use the ordinary interactive desktop at the current user's integrity level.
+type winInput struct {
+	kind    uint32
+	_       uint32
+	payload [32]byte
+}
+
+func (i *winInput) send() bool {
+	return win("SendInput", 1, uintptr(unsafe.Pointer(i)), unsafe.Sizeof(*i)) == 1
+}
+func pcPress(scan pcScan, down bool) bool {
+	in := winInput{kind: 1}
+	flags := uint32(8) // KEYEVENTF_SCANCODE
+	if scan.extended {
+		flags |= 1
+	}
+	if !down {
+		flags |= 2
+	}
+	le.PutUint16(in.payload[2:], uint16(scan.code))
+	le.PutUint32(in.payload[4:], flags)
+	return in.send()
+}
+func pcPointer(flags uint32, x, y, data int) bool {
+	var in winInput
+	le.PutUint32(in.payload[:], uint32(x))
+	le.PutUint32(in.payload[4:], uint32(y))
+	le.PutUint32(in.payload[8:], uint32(data))
+	le.PutUint32(in.payload[12:], flags)
+	return in.send()
+}
+
+type winScreen struct {
+	kb    pcKeyboard
+	mouse pcMouse
+}
+
+const repeatTimer = 2
+
+func (s *winScreen) placed(side edgeSide) {
+	ui.Side = side
+	ui.rec.Side = side
+	ui.Status = "向" + side.label() + "移出主屏即可控制对方，沿原边缘移回或按 F12 返回。"
+	var cur point
+	armed = false
+	if win("GetCursorPos", uintptr(unsafe.Pointer(&cur))) != 0 {
+		w, h := monitorSize()
+		side.crossing(&armed, int(cur.x), int(cur.y), 0, 0, w, h)
+	}
+	redraw()
+}
+func (s *winScreen) home(pos int) { restore(pos) }
+func (s *winScreen) enter(ratio uint16) error {
+	if ui.locked || ui.sleeping || ui.menuOpen || active || !ui.Connected {
+		return errors.New("当前无法接管")
+	}
+	w, h := monitorSize()
+	if w < 2 || h < 2 {
+		return errors.New("显示器不可用")
+	}
+	armed = false
+	ui.Receiving = true
+	s.mouse = pcMouse{w: w, h: h, side: ui.Side, inject: pcPointer}
+	var delay, speed uint32 = 1, 20
+	win("SystemParametersInfoW", 0x16, 0, uintptr(unsafe.Pointer(&delay)), 0)
+	win("SystemParametersInfoW", 0xa, 0, uintptr(unsafe.Pointer(&speed)), 0)
+	s.kb = pcKeyboard{key: pcPress, delay: time.Duration(250*(min(delay, 3)+1)) * time.Millisecond,
+		step: time.Duration(float64(time.Second) / (2.5 + 27.5*float64(min(speed, 31))/31))}
+	if win("SetTimer", ui.window, repeatTimer, 12, 0) == 0 {
+		return errors.New("键盘计时器不可用")
+	}
+	ui.Status = "对方正在控制这台电脑。可从托盘断开连接。"
+	redraw()
+	return s.mouse.move(ui.Side.point(edgeRow(int(ratio), ui.Side.span(w, h)), 3, w, h))
+}
+func (s *winScreen) edge(x, y int16) int { return s.mouse.exit(x, y) }
+func (s *winScreen) scrollPixels(v, h int16) error {
+	// 40 points per typical detent. Preserve fractional detents for apps
+	// that understand high-resolution wheel messages.
+	return s.mouse.wheel(3*int(v), -3*int(h))
+}
+func (s *winScreen) report(key bool, b []byte) error {
+	if key {
+		return s.kb.update(b, time.Now())
+	}
+	return s.mouse.update(b)
+}
+func (s *winScreen) reset() error {
+	win("KillTimer", ui.window, repeatTimer)
+	armed = false
+	ui.Receiving = false
+	if s.kb.key == nil {
+		return nil
+	}
+	var up [8]byte
+	err := errors.Join(s.kb.update(up[:], time.Now()), s.mouse.update(up[:]))
+	ui.Status = "向" + ui.Side.label() + "移出主屏即可控制对方，沿原边缘移回或按 F12 返回。"
+	redraw()
+	return err
+}

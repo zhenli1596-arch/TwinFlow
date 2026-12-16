@@ -26,10 +26,13 @@ func (i *inputs) key(code, flags uint16) (frame, bool) {
 	if flags&2 != 0 {
 		k = extended[code]
 	}
-	if k == 0 {
+	return i.usage(k, flags&1 == 0)
+}
+
+func (i *inputs) usage(k byte, down bool) (frame, bool) {
+	if k < 4 || (k >= byte(len(i.keys)) && k < 224) || k > 231 {
 		return frame{}, false
 	}
-	down := flags&1 == 0
 	if k >= 224 {
 		m := byte(1 << (k - 224))
 		if down {

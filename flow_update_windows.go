@@ -7,7 +7,7 @@ import "unsafe"
 func updateAlert(message string, confirm bool) bool {
 	done := make(chan bool, 1)
 	dispatch(ui.window, func() {
-		if active || ui.locked || ui.sleeping || tray.closing {
+		if active || ui.Receiving || ui.locked || ui.sleeping || tray.closing {
 			done <- false
 			return
 		}

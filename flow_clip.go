@@ -109,7 +109,7 @@ func (v clipView) message() string {
 	case clipRetry:
 		return "剪贴板连接中，键鼠不受影响"
 	case clipUnsupported:
-		return "剪贴板不可用，请确认两端均使用 0.5"
+		return "剪贴板不可用，请重新连接"
 	case clipSkipped:
 		return "文件未发送。仅支持普通文件，最多 32 个、共 16 MiB"
 	case clipWriteFailed:

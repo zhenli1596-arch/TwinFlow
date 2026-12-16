@@ -18,6 +18,10 @@ const (
 	chooseID
 	clipID
 	forgetID
+	leftID
+	rightID
+	topID
+	bottomID
 )
 
 // Leave a margin above the taskbar on compact, high-scaling displays.
@@ -51,6 +55,10 @@ func colors(dark bool) appearance {
 }
 
 type panelState struct {
+	Side                                                                 edgeSide
+	Peer                                                                 platform
+	MyIP                                                                 string
+	Receiving, Listener                                                  bool
 	Clip                                                                 clipView
 	Dark, Connected, Scanning, Waiting, Manual, Trusted, Paused, Blocked bool
 	Name, IP, Pin, Status                                                string
@@ -120,46 +128,6 @@ func (c *scene) text(x, y, w, h int, t string, size, weight int, col uint32, cen
 func (c *scene) action(id, x, y, w, h int, title string, enabled bool) {
 	c.Buttons = append(c.Buttons, action{area{x, y, w, h}, id, title, enabled})
 }
-func (c *scene) monitor(x, y float64, mac bool) {
-	if mac {
-		c.box(x+52, y+76, 24, 14, 2, 0xb9b7c9)
-		c.box(x+42, y+88, 44, 3, 1.5, 0x9a99ae)
-	} else {
-		c.box(x+52, y+76, 24, 14, 2, 0x777b8c)
-		c.box(x+42, y+88, 44, 3, 1.5, 0x424659)
-	}
-	c.box(x, y, 128, 79, 6, 0x28293c)
-	if mac {
-		c.box(x, y+65, 128, 14, 5, 0xd1d0df)
-		c.box(x, y+64, 128, 8, 0, 0xd1d0df)
-	}
-	bottom := 73.
-	if mac {
-		bottom = 64
-	}
-	c.surface(x+3, y+3, 122, bottom, 3.5, func(u, v float64) uint32 {
-		// Original layered ribbons, warmer on the Mac and cool blue on Windows.
-		if !mac {
-			u = 1 - u
-		}
-		a, b, d, e := uint32(0xd8caff), uint32(0x8560f0), uint32(0x382290), uint32(0xffb1de)
-		if !mac {
-			a, b, d, e = 0xade9ff, 0x1675ed, 0x113cba, 0x59d3ff
-		}
-		col := mix(a, b, v*.85+u*.35)
-		for k := 0; k < 4; k++ {
-			f := float64(k)
-			t := v - (.08 + .21*f + .22*math.Sin(u*4.1+f*.75) - .14*u)
-			hue := mix(e, a, .5+.5*math.Sin(f*2+u*3))
-			layer := mix(hue, mix(d, b, u), math.Pow(max(t*2.9, 0), .65))
-			col = mix(col, layer, t*80+.5)
-		}
-		return col
-	})
-	if !mac {
-		c.box(x+61, y+76, 6, 1, 0, 0xb5bacf)
-	}
-}
 func layout(v panelState, dpi int) *scene {
 	p := colors(v.Dark)
 	c := newScene(panelWidth, panelHeight, dpi, p.bg)
@@ -194,22 +162,52 @@ func layout(v panelState, dpi int) *scene {
 	c.surface(25, 71, 550, 163, 9, func(u, v float64) uint32 {
 		return mix(p.card, p.soft, (1-v)*(.25+.65*math.Abs(u*2-1)))
 	})
-	c.monitor(102, 94, true)
-	c.monitor(370, 94, false)
-	c.text(55, 192, 222, 25, "Mac   ·   接收端", 14, 500, p.ink, true)
-	c.text(321, 192, 226, 25, "Windows   ·   本机", 14, 500, p.ink, true)
-	for i := 0; i < 5; i++ {
-		for _, x := range []int{244 + i*8, 321 + i*8} {
-			c.box(float64(x), 132, 3, 3, 1.5, mix(p.accent, p.soft, .38))
+	direction := v.Side
+	if !direction.valid() {
+		direction = leftEdge
+	}
+	display := func(x, y float64, peer bool) {
+		bg, fg, title := p.button, p.buttonText, "本机"
+		if peer {
+			bg, fg, title = p.soft, p.accent, "对方"
+			if v.Peer.valid() && v.Trusted && v.Peer == macOS {
+				title = v.Peer.label()
+			}
+		}
+		c.box(x-43, y-24, 86, 48, 5, p.edge)
+		c.box(x-42, y-23, 84, 46, 4, bg)
+		c.text(int(x)-40, int(y)-12, 80, 24, title, 14, 600, fg, true)
+	}
+	dx, dy := []int{0, -60, 60, 0, 0}[direction], []int{0, 0, 0, -34, 34}[direction]
+	display(float64(162-dx), float64(152-dy), false)
+	display(float64(162+dx), float64(152+dy), true)
+	if dy == 0 {
+		c.line(152, 152, 172, 152, 2, p.accent)
+		for _, x := range []float64{-1, 1} {
+			for _, y := range []float64{-1, 1} {
+				c.line(162+10*x, 152, 162+6*x, 152+4*y, 2, p.accent)
+			}
+		}
+	} else {
+		c.line(162, 146, 162, 158, 1.5, p.accent)
+		for _, x := range []float64{-1, 1} {
+			for _, y := range []float64{-1, 1} {
+				c.line(162, 152+6*y, 162+3*x, 152+3*y, 1.5, p.accent)
+			}
 		}
 	}
-	c.box(284, 117, 32, 32, 16, p.soft)
-	c.line(292, 133, 308, 133, 2, p.accent)
-	c.line(292, 133, 298, 127, 2, p.accent)
-	c.line(292, 133, 298, 139, 2, p.accent)
-	subhead := "附近的 Mac"
+	c.text(302, 94, 260, 26, "对方屏幕相对本机的位置", 16, 600, p.ink, false)
+	for idx, title := range []string{"左", "右", "上", "下"} {
+		c.action(leftID+idx, 302+idx*65, 132, 57, 37, title, v.Connected && !v.Receiving)
+	}
+	hintLayout := "连接后可调整，两端同步保存"
+	if v.Connected {
+		hintLayout = "从相邻边缘跨屏，两台电脑均可发起"
+	}
+	c.text(303, 182, 268, 24, hintLayout, 12, 400, p.sub, false)
+	subhead := "附近的电脑"
 	if v.Trusted {
-		subhead = "已配对的 Mac"
+		subhead = "已配对的电脑"
 	}
 	if v.Manual {
 		subhead = "手动连接"
@@ -219,14 +217,16 @@ func layout(v panelState, dpi int) *scene {
 	}
 	c.text(26, 246, 320, 35, subhead, 15, 600, p.ink, false)
 	if !v.Connected && !v.Waiting && !v.Blocked {
-		if !v.Manual {
+		if !v.Manual && !v.Trusted {
 			c.action(scanID, 390, 249, 82, 28, "重新搜索", !v.Scanning)
 		}
 		title := "手动输入 IP"
 		if v.Manual {
 			title = "返回搜索"
 		}
-		c.action(manualID, 477, 249, 97, 28, title, true)
+		if !v.Listener {
+			c.action(manualID, 477, 249, 97, 28, title, true)
+		}
 	}
 	card(286, 80)
 	if v.Pin != "" {
@@ -236,7 +236,7 @@ func layout(v panelState, dpi int) *scene {
 		c.action(primaryID, 441, 308, 114, 36, "数字一致", true)
 	} else {
 		if v.Manual {
-			c.text(44, 308, 83, 36, "Mac IPv4", 14, 500, p.ink, false)
+			c.text(44, 308, 83, 36, "对方 IPv4", 14, 500, p.ink, false)
 			c.box(126, 308, 287, 36, 5, p.edge)
 			c.box(127, 309, 285, 34, 4, p.card)
 			c.box(127, 342, 285, 2, 1, p.accent)
@@ -248,10 +248,10 @@ func layout(v panelState, dpi int) *scene {
 			c.box(57, 334, 12, 2, 1, p.accent)
 			name, addr := v.Name, v.IP
 			if name == "" {
-				name = "尚未发现 Mac"
-				addr = "请在 Mac 上点击“开始接收”"
+				name = "等待对方电脑"
+				addr = "请在对方打开 TwinFlow 共享"
 				if v.Scanning {
-					name = "正在搜索附近的 Mac…"
+					name = "正在搜索附近的电脑…"
 					addr = "请将两台电脑连接到同一局域网"
 				}
 			}
@@ -299,12 +299,12 @@ func layout(v panelState, dpi int) *scene {
 	c.box(26, 506, 40, 24, 5, p.edge)
 	c.box(27, 507, 38, 22, 4, p.card)
 	c.text(26, 506, 40, 24, "F12", 12, 600, p.ink, true)
-	c.text(75, 504, 135, 28, "立即返回 Windows", 13, 400, p.sub, false)
+	c.text(75, 504, 135, 28, "立即返回本机", 13, 400, p.sub, false)
 	c.text(211, 504, 170, 28, "关闭窗口后在托盘运行", 12, 400, p.sub, true)
 	if v.Trusted || v.Blocked {
 		c.action(forgetID, 470, 502, 106, 32, "取消配对", !v.Waiting)
 	} else {
-		c.text(385, 504, 188, 28, "局域网加密连接", 12, 400, p.sub, false)
+		c.text(385, 504, 188, 28, "本机  "+v.MyIP, 12, 400, p.sub, false)
 	}
 	return c
 }
@@ -343,7 +343,25 @@ func button(v panelState, a action, dpi int, hot, down, focus bool) *scene {
 	} else {
 		col := p.accent
 		bg := base
-		if a.ID == primaryID {
+		if a.ID >= leftID && a.ID <= bottomID {
+			dir := v.Side
+			if !dir.valid() {
+				dir = leftEdge
+			}
+			bg = p.hover
+			if a.ID-leftID+1 == int(dir) {
+				bg = p.soft
+				col = p.accent
+				if v.Connected {
+					bg = p.button
+					col = p.buttonText
+				}
+			} else if !a.Enabled {
+				col = p.muted
+			} else if hot || down {
+				bg = p.edge
+			}
+		} else if a.ID == primaryID {
 			bg = p.button
 			col = p.buttonText
 			if !a.Enabled {
@@ -365,7 +383,7 @@ func button(v panelState, a action, dpi int, hot, down, focus bool) *scene {
 		}
 		c.box(0, 0, w, h, 5, bg)
 		size := 13
-		if a.ID == primaryID {
+		if a.ID == primaryID || (a.ID >= leftID && a.ID <= bottomID) {
 			size = 14
 		}
 		c.text(0, 0, a.W, a.H, a.Title, size, 500, col, true)

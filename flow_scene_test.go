@@ -14,10 +14,10 @@ import (
 
 func TestPanel(t *testing.T) {
 	views := map[string]panelState{
-		"nearby": {Name: "MacBook Pro", IP: "192.168.1.26", Count: 1},
-		"pair":   {Name: "MacBook Pro", Pin: "87251694", Waiting: true, Status: "仅在两端数字完全一致时确认。配对后，打开应用将自动重连。"},
-		"dark":   {Dark: true, Name: "MacBook Pro", IP: "192.168.1.26", Connected: true, Trusted: true, Clip: clipActive, Status: "向左移出 Windows 屏幕进入 Mac，向右移回即可返回。"},
-		"manual": {Manual: true, Paused: true, Status: "在 Mac 的接收窗口中查看本机 IPv4，只需在这里输入一次。"},
+		"nearby": {Name: "MacBook Pro", MyIP: "192.168.1.21", IP: "192.168.1.26", Count: 1},
+		"pair":   {Name: "MacBook Pro", Pin: "87251694", Waiting: true, Status: "数字一致再确认。确认后，两台电脑可以互相控制键盘和鼠标。"},
+		"dark":   {Dark: true, Side: topEdge, Peer: windowsOS, Name: "Studio", IP: "192.168.1.26", Connected: true, Trusted: true, Clip: clipActive, Status: "向上移出主屏即可控制对方，沿原边缘移回或按 F12 返回。"},
+		"manual": {Manual: true, Paused: true, Status: "请输入对方电脑显示的局域网 IPv4。"},
 		"search": {Scanning: true},
 	}
 	for name, v := range views {
