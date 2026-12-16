@@ -9,14 +9,14 @@ import (
 
 func TestLocalReturn(t *testing.T) {
 	// The PC at 150% starts 320 points below the Mac's upper right corner.
-	mac := &testScreen{monitor: display{1920, 1080, 96, 1000, 4}}
-	pc := &testScreen{monitor: display{2560, 1440, 144, 1000, 0}}
+	mac := &testScreen{monitor: newDisplay(1920, 1080, 96, 1000, 4)}
+	pc := &testScreen{monitor: newDisplay(2560, 1440, 144, 1000, 0)}
 	var toPC, toMac []frame
 	var onMac, onPC int
-	a := duplex{server: true, screen: mac, side: rightEdge, seamless: true,
-		emit: func(p frame) { toPC = append(toPC, p) }, save: func(_ edgeSide, s int) error { onMac = s; return nil }}
-	b := duplex{screen: pc, side: leftEdge, seamless: true,
-		emit: func(p frame) { toMac = append(toMac, p) }, save: func(_ edgeSide, s int) error { onPC = s; return nil }}
+	a := duplex{server: true, screen: mac, arrangement: arrangement{alignment: alignment{side: rightEdge}}, seamless: true,
+		emit: func(p frame) { toPC = append(toPC, p) }, save: func(v alignment) error { onMac = v.shift; return nil }}
+	b := duplex{screen: pc, arrangement: arrangement{alignment: alignment{side: leftEdge}}, seamless: true,
+		emit: func(p frame) { toMac = append(toMac, p) }, save: func(v alignment) error { onPC = v.shift; return nil }}
 	flush := func(d *duplex, queue *[]frame) {
 		t.Helper()
 		for _, p := range *queue {
@@ -31,13 +31,13 @@ func TestLocalReturn(t *testing.T) {
 	}
 	flush(&a, &toMac)
 	flush(&b, &toPC)
-	if err := b.change(leftEdge, -260); err != nil {
+	if err := b.change(alignment{side: leftEdge, shift: -260}); err != nil {
 		t.Fatal(err)
 	}
 	flush(&a, &toMac)
 	flush(&b, &toPC)
-	if a.plan() != b.plan().reverse() || onMac != 260 || onPC != -260 || a.plan().offset() != 320 || b.there != mac.monitor {
-		t.Fatal("layout mismatch", a.plan(), b.plan(), onMac, onPC)
+	if a.arrangement != b.arrangement.reverse() || onMac != 260 || onPC != -260 || a.arrangement.offset() != 320 || b.there != mac.monitor {
+		t.Fatal("layout mismatch", a.arrangement, b.arrangement, onMac, onPC)
 	}
 	var armed bool
 	move := func(x, y, dx, dy int) bool {
@@ -78,7 +78,7 @@ func TestLocalReturn(t *testing.T) {
 
 func TestSharedEdge(t *testing.T) {
 	for s := leftEdge; s <= bottomEdge; s++ {
-		a := arrangement{display{1920, 1080, 96, 1000, 0}, display{1920, 1080, 96, 1000, 0}, s, 200}
+		a := arrangement{newDisplay(1920, 1080, 96, 1000, 0), newDisplay(1920, 1080, 96, 1000, 0), alignment{side: s, shift: 200}, false}
 		if _, ok := a.project(199); ok {
 			t.Fatal("gap", s)
 		}
@@ -109,7 +109,7 @@ func TestSharedEdge(t *testing.T) {
 
 func TestArrangeDrag(t *testing.T) {
 	for _, box := range []tile{panelDiagram, {16, 14, 448, 200}} {
-		a := arrangement{display{1920, 1080, 96, 1000, 0}, display{1920, 1080, 96, 1000, 0}, rightEdge, 0}
+		a := arrangement{newDisplay(1920, 1080, 96, 1000, 0), newDisplay(1920, 1080, 96, 1000, 0), alignment{side: rightEdge}, false}
 		g := a.diagram(box)
 		for _, r := range []tile{g.home, g.peer} {
 			x, y := r.x+r.w/2, r.y+r.h/2

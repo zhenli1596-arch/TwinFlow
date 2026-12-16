@@ -10,6 +10,8 @@ package main
 */
 import "C"
 import (
+	"twinhi.d/local/internal/clipboard"
+
 	"bytes"
 	"context"
 	"fmt"
@@ -194,7 +196,9 @@ func (q quartz) moveTo(x, y int) error { return q.post(8, uint64(x)|uint64(y)<<1
 func (q quartz) display() display {
 	var w, h, g, mask C.int
 	C.localDisplay(&w, &h, &g, &mask)
-	return display{int(w), int(h), 96, int(g), byte(mask)}
+	m := newDisplay(int(w), int(h), 96, int(g), byte(mask))
+	m.panel = detectedPanel(m.w, m.h)
+	return m
 }
 
 //export refreshMacDisplay
@@ -324,17 +328,17 @@ func clipRead() (byte, []byte) {
 		for j, p := range fields {
 			paths[j] = string(p)
 		}
-		b = packFiles(paths)
+		b = clipboard.PackFiles(paths)
 	}
 	return byte(k), b
 }
 func clipWrite(k byte, b []byte) bool {
 	if k == filesItem {
-		dir, err := fileCache()
+		dir, err := clipboard.FileCache()
 		if err != nil {
 			return false
 		}
-		paths, err := stageFiles(dir, b)
+		paths, err := clipboard.StageFiles(dir, b)
 		if err != nil {
 			return false
 		}
@@ -353,14 +357,28 @@ var sheet struct {
 
 //export canArrange
 func canArrange() C.int {
-	if connected != nil && connected.plan().ready() && !connected.sending && !connected.receiving {
+	if connected != nil && connected.arrangement.ready() && !connected.sending && !connected.receiving {
 		return 1
 	}
 	return 0
 }
 
+//export previewSizes
+func previewSizes(local, peer *C.char) C.int {
+	if !sheet.plan.calibratable {
+		return 0
+	}
+	sizes, ok := parseCalibration(C.GoString(local), C.GoString(peer))
+	if !ok {
+		return 0
+	}
+	sheet.plan.sizes = sizes
+	sheet.drag = nil
+	return 1
+}
+
 //export layoutSheetEvent
-func layoutSheetEvent(op C.int, px, py C.double, out *C.double) C.int {
+func layoutSheetEvent(op C.int, px, py C.double, out *C.LayoutPreview) C.int {
 	box := tile{16, 14, 448, 200}
 	x, y := float64(px), float64(py)
 	switch op {
@@ -368,7 +386,7 @@ func layoutSheetEvent(op C.int, px, py C.double, out *C.double) C.int {
 		if canArrange() == 0 {
 			return 0
 		}
-		sheet.owner, sheet.plan, sheet.drag = connected, connected.plan(), nil
+		sheet.owner, sheet.plan, sheet.drag = connected, connected.arrangement, nil
 	case 2:
 		sheet.drag = beginDrag(sheet.plan, box, x, y)
 		if sheet.drag == nil {
@@ -391,11 +409,11 @@ func layoutSheetEvent(op C.int, px, py C.double, out *C.double) C.int {
 		sheet.owner, sheet.drag = nil, nil
 		sheet.plan = arrangement{}
 		if apply {
-			chooseLayout(a.side, a.shift)
+			chooseLayout(a.alignment)
 		}
 		return 1
 	case 8: // offline preview
-		sheet.plan = arrangement{display{1920, 1080, 96, 1000, 0}, display{2560, 1440, 144, 1000, 0}, rightEdge, 260}
+		sheet.plan = previewArrangement()
 	}
 	if !sheet.plan.ready() {
 		return 0
@@ -403,11 +421,26 @@ func layoutSheetEvent(op C.int, px, py C.double, out *C.double) C.int {
 	if out != nil {
 		a := sheet.plan
 		g := a.diagram(box)
-		v := unsafe.Slice(out, 16)
-		for i, f := range [...]float64{g.home.x, g.home.y, g.home.w, g.home.h, g.peer.x, g.peer.y, g.peer.w, g.peer.h,
-			g.from.x, g.from.y, g.to.x, g.to.y, float64(a.here.logical(a.here.w)), float64(a.here.logical(a.here.h)),
-			float64(a.there.logical(a.there.w)), float64(a.there.logical(a.there.h))} {
-			v[i] = C.double(f)
+		*out = C.LayoutPreview{fromX: C.double(g.from.x), fromY: C.double(g.from.y), toX: C.double(g.to.x), toY: C.double(g.to.y)}
+		if a.calibratable {
+			out.canCalibrate = 1
+		}
+		left, right, physical := a.physicalSizes()
+		if physical {
+			out.physical = 1
+		}
+		for i, r := range [2]tile{g.home, g.peer} {
+			m := [2]display{a.here, a.there}[i]
+			p := [2]panelSize{left, right}[i]
+			manual := [2]int{a.sizes.Local, a.sizes.Peer}[i]
+			l := m.logicalSize()
+			w, h := float64(l.w), float64(l.h)
+			if physical {
+				w, h = float64(p.Width)/100, float64(p.Height)/100
+			}
+			out.screens[i] = C.LayoutScreen{x: C.double(r.x), y: C.double(r.y), width: C.double(r.w), height: C.double(r.h),
+				labelWidth: C.double(w), labelHeight: C.double(h), automaticInches: C.double(m.panel.Inches10()) / 10,
+				manualInches: C.double(manual) / 10}
 		}
 	}
 	return 1

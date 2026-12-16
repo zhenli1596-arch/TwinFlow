@@ -3,7 +3,7 @@
 #import <Cocoa/Cocoa.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
 #import "flow.h"
-#import "macos/motion.h"
+#import "../../macos/motion.h"
 #import "_cgo_export.h"
 
 static BOOL preview;
@@ -309,8 +309,8 @@ static void resetRemote(void){
     keyboard(empty);mouse(empty,true);
     memset(axes[1],0,sizeof axes[1]);remote=NO;
 }
-#import "macos/flow_source.h"
-#import "macos/flow_layout.h"
+#import "flow_source.h"
+#import "flow_layout.h"
 
 int testInput(void){
     @autoreleasepool{
@@ -917,7 +917,7 @@ static NSString *flowOptionKey(int i){
     [self label:@"跨屏键鼠" x:24 y:605 size:18];
     arrangeButton=[self button:@"排列屏幕…" x:135 y:599 action:@selector(arrangeScreens:) check:NO];
     arrangeButton.enabled=NO;
-    arrangeButton.toolTip=@"两端升级到 0.8 后，拖动屏幕设置相邻边缘。";
+    arrangeButton.toolTip=@"拖动两块屏幕设置相邻边缘。两端升级到 0.9 后可校准尺寸。";
     [self label:@"对方屏幕在本机" x:296 y:606 size:13];
     layoutChoice=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(403,601,137,29) pullsDown:NO];
     [layoutChoice addItemsWithTitles:@[@"←  左侧",@"→  右侧",@"↑  上方",@"↓  下方"]];

@@ -1,9 +1,8 @@
-//go:build flow
-
-package main
+package clipboard
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -16,7 +15,12 @@ import (
 	"unicode/utf8"
 )
 
-const maxFiles = 32
+const MaxFiles = 32
+const Limit = 16 << 20
+
+var le = binary.LittleEndian
+
+func ValidFiles(data []byte) bool { return len(unpackFiles(data)) != 0 }
 
 // Only leaf names travel over the wire. Reject special paths on either OS
 // before creating a staging directory, including NT devices and data streams.
@@ -40,8 +44,8 @@ func safeLeaf(s string) bool {
 
 // One count, then one byte of name length, four bytes of size, name and
 // uncompressed contents per file. Never follow a directory or symlink.
-func packFiles(paths []string) []byte {
-	if len(paths) < 1 || len(paths) > maxFiles {
+func PackFiles(paths []string) []byte {
+	if len(paths) < 1 || len(paths) > MaxFiles {
 		return nil
 	}
 	out := []byte{byte(len(paths))}
@@ -53,7 +57,7 @@ func packFiles(paths []string) []byte {
 		}
 		seen[strings.ToUpper(name)] = true
 		info, e := os.Lstat(path)
-		if e != nil || !info.Mode().IsRegular() || info.Size() > int64(clipLimit-len(out)-5-len(name)) {
+		if e != nil || !info.Mode().IsRegular() || info.Size() > int64(Limit-len(out)-5-len(name)) {
 			return nil
 		}
 		f, e := os.Open(path)
@@ -85,7 +89,7 @@ type sharedFile struct {
 }
 
 func unpackFiles(b []byte) []sharedFile {
-	if len(b) < 1 || len(b) > clipLimit || b[0] < 1 || b[0] > maxFiles {
+	if len(b) < 1 || len(b) > Limit || b[0] < 1 || b[0] > MaxFiles {
 		return nil
 	}
 	files := make([]sharedFile, 0, b[0])
@@ -115,7 +119,7 @@ func unpackFiles(b []byte) []sharedFile {
 	return files
 }
 
-func fileCache() (string, error) {
+func FileCache() (string, error) {
 	dir, e := os.UserCacheDir()
 	if e != nil {
 		return "", e
@@ -125,7 +129,7 @@ func fileCache() (string, error) {
 
 // Keep at most eight recent batches (128 MiB), including the incoming one.
 // Pasted copies live outside this cache.
-func cleanBatches(dir string, now time.Time, keep int) {
+func CleanBatches(dir string, now time.Time, keep int) {
 	entries, _ := os.ReadDir(dir)
 	var recent []os.FileInfo
 	for _, ent := range entries {
@@ -146,7 +150,7 @@ func cleanBatches(dir string, now time.Time, keep int) {
 	}
 }
 
-func stageFiles(dir string, b []byte) ([]string, error) {
+func StageFiles(dir string, b []byte) ([]string, error) {
 	files := unpackFiles(b)
 	if len(files) == 0 {
 		return nil, errors.New("无效文件")
@@ -154,7 +158,7 @@ func stageFiles(dir string, b []byte) ([]string, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
-	cleanBatches(dir, time.Now(), 7)
+	CleanBatches(dir, time.Now(), 7)
 	batch, e := os.MkdirTemp(dir, "batch-")
 	if e != nil {
 		return nil, e
@@ -179,7 +183,7 @@ func stageFiles(dir string, b []byte) ([]string, error) {
 }
 
 // Windows DROPFILES header followed by a double-NUL-terminated UTF-16 list.
-func encodeDrop(paths []string) []byte {
+func EncodeDrop(paths []string) []byte {
 	b := make([]byte, 20)
 	le.PutUint32(b, 20)
 	le.PutUint32(b[16:], 1)

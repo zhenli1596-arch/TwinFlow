@@ -3,18 +3,17 @@
 package main
 
 import (
+	"twinhi.d/local/internal/clipboard"
+
 	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
-	"image/png"
 	"io"
 	"net"
 	"time"
 	"unicode/utf8"
 )
-
-const clipLimit = 16 << 20
 
 func clipKey(c *tls.Conn) []byte {
 	st := c.ConnectionState()
@@ -31,19 +30,18 @@ type item struct {
 }
 
 func validClip(i item) bool {
-	if len(i.b) == 0 || len(i.b) > clipLimit {
+	if len(i.b) == 0 || len(i.b) > clipboard.Limit {
 		return false
 	}
 	switch i.k {
 	case filesItem:
-		return len(unpackFiles(i.b)) != 0
+		return clipboard.ValidFiles(i.b)
 	case clipControl:
 		return len(i.b) == 1 && clipMode(i.b[0]) <= clipOn
 	case 1:
 		return utf8.Valid(i.b) && bytes.IndexByte(i.b, 0) < 0
 	case 2:
-		cfg, e := png.DecodeConfig(bytes.NewReader(i.b))
-		return e == nil && cfg.Width <= 16384 && cfg.Height <= 16384 && cfg.Width*cfg.Height <= 16000000
+		return clipboard.ValidPNG(i.b)
 	}
 	return false
 }
@@ -53,7 +51,7 @@ func readClip(r io.Reader) (item, error) {
 		return item{}, e
 	}
 	n := le.Uint32(h[1:])
-	if n == 0 || n > clipLimit || h[0] < 1 || h[0] > clipControl || (h[0] == clipControl && n != 1) {
+	if n == 0 || n > clipboard.Limit || h[0] < 1 || h[0] > clipControl || (h[0] == clipControl && n != 1) {
 		return item{}, errors.New("invalid clipboard header")
 	}
 	i := item{h[0], make([]byte, n)}
@@ -178,8 +176,8 @@ func pairedClipboard(ctx context.Context, c net.Conn, server bool, key []byte, b
 	if err != nil || !bytes.Equal(b.Key, key) || len(key) != 32 {
 		return
 	}
-	if dir, e := fileCache(); e == nil {
-		cleanBatches(dir, time.Now(), 8)
+	if dir, e := clipboard.FileCache(); e == nil {
+		clipboard.CleanBatches(dir, time.Now(), 8)
 	}
 	device := clipDevice{clipVersion, clipRead, clipWrite, func(m clipMode) error {
 		return changeBond(ctx, key, func(b *bond) { b.Clip = m })

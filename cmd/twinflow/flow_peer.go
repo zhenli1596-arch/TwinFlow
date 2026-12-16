@@ -71,13 +71,17 @@ func startNetwork(ui peerUI, target string) {
 	network = a
 	go a.watch(target)
 }
-func chooseSide(s edgeSide) { chooseLayout(s, 0) }
-func chooseLayout(s edgeSide, shift int) {
+func chooseSide(s edgeSide) {
+	if connected != nil {
+		chooseLayout(alignment{side: s, sizes: connected.sizes})
+	}
+}
+func chooseLayout(v alignment) {
 	if l := connected; l != nil {
 		if l.sending || l.receiving {
 			return
 		}
-		if err := l.change(s, shift); err != nil {
+		if err := l.change(v); err != nil {
 			l.cancel()
 		}
 	}
@@ -209,10 +213,15 @@ func (a *peerRun) listen(b bond) connectionResult {
 }
 
 const duplexProtocol = 4
-const layoutFeature = 1 // bit in the reserved last byte of the v4 hello
+
+// Feature bits in the reserved last byte of the v4 hello.
+const layoutFeature = 1
+const sizeFeature = 2
+
+type layoutSupport struct{ seamless, calibratable bool }
 
 func greet(os platform, b bond, port int) frame {
-	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature}
+	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature}
 	if port >= 1024 {
 		le.PutUint16(f[1:], uint16(port))
 		f[3] = clipProtocol
@@ -255,26 +264,26 @@ func authorizeUpgrade(ctx context.Context, c *tls.Conn, name string, ask confirm
 	return rejected
 }
 
-func negotiatePeer(ctx context.Context, r connectionResult, server bool, os platform, port int, ask confirmation) (bond, platform, bool, error) {
+func negotiatePeer(ctx context.Context, r connectionResult, server bool, os platform, port int, ask confirmation) (bond, platform, layoutSupport, error) {
 	b, c, other := r.rec, r.c, r.hello
 	hello := greet(os, b, port)
 	if err := send(c, hello); err != nil {
-		return b, 0, false, err
+		return b, 0, layoutSupport{}, err
 	}
 	if server {
 		var err error
 		if other, err = read(c); err != nil {
-			return b, 0, false, err
+			return b, 0, layoutSupport{}, err
 		}
 	}
 	peer := platform(other[5])
 	if other[0] != ready || other[4] != duplexProtocol || !peer.valid() ||
 		(other[7] != byte(legacyRole) && other[7] != byte(roleFor(!server))) {
-		return b, 0, false, errors.New("请将两端 TwinFlow 都更新到 0.7 或更高版本")
+		return b, 0, layoutSupport{}, errors.New("请将两端 TwinFlow 都更新到 0.7 或更高版本")
 	}
 	if b.Role == legacyRole || other[7] == byte(legacyRole) {
 		if err := authorizeUpgrade(ctx, c, b.Name, ask); err != nil {
-			return b, 0, false, err
+			return b, 0, layoutSupport{}, err
 		}
 	}
 	b.Role = roleFor(server)
@@ -286,25 +295,30 @@ func negotiatePeer(ctx context.Context, r connectionResult, server bool, os plat
 	}
 	// A 0.7 peer ignores the feature byte and must not receive new frames.
 	seamless := other[8]&layoutFeature != 0
+	support := layoutSupport{seamless, seamless && other[8]&sizeFeature != 0}
+	if !support.calibratable || !b.Sizes.valid() {
+		b.Sizes = calibration{}
+	}
 	if seamless {
 		b.Shift = min(65535, max(-65535, b.Shift))
 		if server {
-			if err := send(c, placement(placementCommit, b.Side.opposite(), -b.Shift)); err != nil {
-				return b, 0, false, err
+			v := alignment{b.Side, b.Shift, b.Sizes}
+			if err := send(c, v.reverse().packet(placementCommit)); err != nil {
+				return b, 0, layoutSupport{}, err
 			}
 		} else {
 			layout, err := read(c)
 			if err != nil {
-				return b, 0, false, err
+				return b, 0, layoutSupport{}, err
 			}
-			shift := int(int32(le.Uint32(layout[2:])))
-			if layout[0] != placementCommit || edgeSide(layout[1]) != b.Side || shift < -65535 || shift > 65535 {
-				return b, 0, false, errors.New("对方的屏幕排列无效")
+			v := readAlignment(layout)
+			if layout[0] != placementCommit || v.side != b.Side || !v.valid(support.calibratable) {
+				return b, 0, layoutSupport{}, errors.New("对方的屏幕排列无效")
 			}
-			b.Shift = shift
+			b.Shift, b.Sizes = v.shift, v.sizes
 		}
 	}
-	return b, peer, seamless, nil
+	return b, peer, support, nil
 }
 
 func (a *peerRun) session(r connectionResult, server bool) error {
@@ -322,24 +336,28 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 			port = listener.Addr().(*net.TCPAddr).Port
 		}
 	}
-	rec, other, seamless, err := negotiatePeer(ctx, r, server, a.platform, port, a.ask)
+	rec, other, support, err := negotiatePeer(ctx, r, server, a.platform, port, a.ask)
 	if err != nil {
 		return err
 	}
 	if err = changeBond(ctx, rec.Key, func(b *bond) {
 		b.Role, b.Side, b.Address = rec.Role, rec.Side, rec.Address
-		if seamless {
+		if support.seamless {
 			b.Shift = rec.Shift
+		}
+		if support.calibratable {
+			b.Sizes = rec.Sizes
 		}
 	}); err != nil {
 		return err
 	}
 	out := make(chan frame, 512)
 	l := &peerLink{buttons: make(chan struct{}, 1), cancel: cancel}
-	if !seamless {
+	if !support.seamless {
 		rec.Shift = 0
 	}
-	l.duplex = duplex{server: server, peer: other, side: rec.Side, seamless: seamless, shift: rec.Shift,
+	l.duplex = duplex{server: server, peer: other, seamless: support.seamless,
+		arrangement: arrangement{alignment: alignment{rec.Side, rec.Shift, rec.Sizes}, calibratable: support.calibratable},
 		emit: func(p frame) {
 			select {
 			case out <- p:
@@ -347,8 +365,13 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 				cancel()
 			}
 		},
-		save: func(side edgeSide, shift int) error {
-			return changeBond(ctx, rec.Key, func(b *bond) { b.Side, b.Shift = side, shift })
+		save: func(v alignment) error {
+			return changeBond(ctx, rec.Key, func(b *bond) {
+				b.Side, b.Shift = v.side, v.shift
+				if support.calibratable {
+					b.Sizes = v.sizes
+				}
+			})
 		},
 	}
 	// Dispatch in order with the input stream. If the peer disappears

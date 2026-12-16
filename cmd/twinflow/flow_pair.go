@@ -42,6 +42,7 @@ type bond struct {
 	Role    networkRole `json:",omitempty"`
 	Side    edgeSide    `json:",omitempty"`
 	Shift   int         `json:",omitempty"`
+	Sizes   calibration `json:",omitzero"`
 	Name    string
 	Address string
 	Key     []byte

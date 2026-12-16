@@ -14,6 +14,7 @@ const (
 	preciseScroll
 	displayInfo
 	pointerAt
+	panelInfo
 )
 
 type platform byte
@@ -53,24 +54,23 @@ type desktop interface {
 // All state transitions, native events and input injection run on the UI
 // thread. The TLS reader and writer never call OS input APIs directly.
 type duplex struct {
-	server             bool
-	peer               platform
-	side               edgeSide
-	shift              int
+	server bool
+	peer   platform
+	arrangement
 	seamless           bool
-	here, there        display
+	gotPanel           bool
 	path               traversal
 	sending, receiving bool
 	serial, incoming   uint32
 	screen             desktop
 	emit               func(frame)
-	save               func(edgeSide, int) error
+	save               func(alignment) error
 }
 
 func (d *duplex) local(p frame) {
 	switch p[0] {
 	case enter:
-		if d.receiving || d.sending || (d.seamless && !d.plan().ready()) {
+		if d.receiving || d.sending || (d.seamless && !d.arrangement.ready()) {
 			d.home(landing{32768, 4})
 			return
 		}
@@ -134,29 +134,42 @@ func (d *duplex) giveBack(ratio int) error {
 	d.emit(returnPacket(ratio, d.incoming))
 	return err
 }
-func placement(kind byte, side edgeSide, shift int) frame {
-	p := frame{kind, byte(side)}
-	le.PutUint32(p[2:], uint32(shift))
+
+// In the negotiated size mode, two 12-bit diagonals fit in the previously
+// unused last three bytes of a placement. Position and calibration commit
+// together, in the receiver's orientation.
+func (v alignment) packet(kind byte) frame {
+	p := frame{kind, byte(v.side)}
+	le.PutUint32(p[2:], uint32(v.shift))
+	p[6], p[7], p[8] = byte(v.sizes.Local), byte(v.sizes.Local>>8|v.sizes.Peer<<4), byte(v.sizes.Peer>>4)
 	return p
 }
-func (d *duplex) change(side edgeSide, shift int) error {
-	if !side.valid() {
-		return errors.New("屏幕方向无效")
+func readAlignment(p frame) alignment {
+	return alignment{edgeSide(p[1]), int(int32(le.Uint32(p[2:]))),
+		calibration{int(p[6]) | int(p[7]&15)<<8, int(p[7]>>4) | int(p[8])<<4}}
+}
+func (v alignment) valid(allowSizes bool) bool {
+	return v.side.valid() && v.shift >= -65535 && v.shift <= 65535 && v.sizes.valid() &&
+		(allowSizes || v.sizes == (calibration{}))
+}
+func (d *duplex) change(v alignment) error {
+	if !v.valid(d.calibratable) {
+		return errors.New("屏幕排列无效")
 	}
 	if !d.server {
-		d.emit(placement(placementRequest, side.opposite(), -shift))
+		d.emit(v.reverse().packet(placementRequest))
 		return nil
 	}
-	return d.commit(side, shift)
+	return d.commit(v)
 }
 
 // The listener orders edits made on either machine so concurrent choices and
 // reconnects always converge. Never rotate a live drag or held shortcut.
-func (d *duplex) commit(side edgeSide, shift int) error {
-	if !side.valid() || shift < -65535 || shift > 65535 || (!d.seamless && shift != 0) {
-		return errors.New("屏幕方向无效")
+func (d *duplex) commit(v alignment) error {
+	if !v.valid(d.calibratable) || (!d.seamless && v.shift != 0) {
+		return errors.New("屏幕排列无效")
 	}
-	if side != d.side || shift != d.shift {
+	if v != d.alignment {
 		if d.sending {
 			d.emit(frame{leave})
 		}
@@ -166,15 +179,15 @@ func (d *duplex) commit(side edgeSide, shift int) error {
 		if err := d.stop(); err != nil {
 			return err
 		}
-		if err := d.save(side, shift); err != nil {
+		if err := d.save(v); err != nil {
 			return fmt.Errorf("保存屏幕布局失败: %w", err)
 		}
-		d.side, d.shift = side, shift
+		d.alignment = v
 		d.path = traversal{}
-		d.screen.placed(side)
+		d.screen.placed(v.side)
 	}
 	if d.server {
-		d.emit(placement(placementCommit, side.opposite(), -shift))
+		d.emit(v.reverse().packet(placementCommit))
 	}
 	return nil
 }
@@ -182,9 +195,18 @@ func (d *duplex) incomingFrame(p frame) error {
 	switch p[0] {
 	case ping:
 		return nil
+	case panelInfo:
+		size := panelSize{Width: int(le.Uint16(p[1:])), Height: int(le.Uint16(p[3:]))}
+		if !d.calibratable || d.gotPanel || (size != (panelSize{}) && !size.Valid()) {
+			return errors.New("对方的显示器尺寸无效")
+		}
+		d.gotPanel = true
+		d.there.panel = size
+		return nil
 	case displayInfo:
 		m := readDisplay(p)
-		if !d.seamless || !m.valid() {
+		m.panel = d.there.panel
+		if !d.seamless || !m.valid() || (d.calibratable && !d.gotPanel) {
 			return errors.New("对方的屏幕尺寸无效")
 		}
 		if d.there.w != m.w || d.there.h != m.h || d.there.dpi != m.dpi {
@@ -200,17 +222,17 @@ func (d *duplex) incomingFrame(p frame) error {
 		return nil
 	case placementRequest:
 		if d.server {
-			return d.commit(edgeSide(p[1]), int(int32(le.Uint32(p[2:]))))
+			return d.commit(readAlignment(p))
 		}
 	case placementCommit:
 		if !d.server {
-			return d.commit(edgeSide(p[1]), int(int32(le.Uint32(p[2:]))))
+			return d.commit(readAlignment(p))
 		}
 	case enter:
 		id := le.Uint32(p[4:])
 		// In a simultaneous crossing only the original listener continues.
 		// An old rejection cannot cancel a newer handoff.
-		if edgeSide(p[3]) != d.side.opposite() || (d.sending && d.server) || (d.seamless && !d.plan().ready()) {
+		if edgeSide(p[3]) != d.side.opposite() || (d.sending && d.server) || (d.seamless && !d.arrangement.ready()) {
 			d.emit(returnPacket(32768, id))
 			return nil
 		}

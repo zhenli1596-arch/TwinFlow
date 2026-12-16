@@ -4,6 +4,12 @@ package main
 
 import "math"
 
+func previewArrangement() arrangement {
+	l, r := newDisplay(1920, 1080, 96, 1000, 0), newDisplay(2560, 1440, 144, 1000, 0)
+	l.panel, r.panel = panelSize{Width: 5984, Height: 3408}, panelSize{Width: 5310, Height: 2990}
+	return arrangement{l, r, alignment{side: rightEdge, shift: 260}, true}
+}
+
 // One preview and one drag calculation for AppKit and the Windows panel.
 // Coordinates in the diagram, like desktop coordinates, start at top left.
 type tile struct{ x, y, w, h float64 }
@@ -19,8 +25,9 @@ type diagram struct {
 }
 
 func (a arrangement) diagram(box tile) diagram {
-	w, h := float64(a.here.logical(a.here.w)), float64(a.here.logical(a.here.h))
-	u, v := float64(a.there.logical(a.there.w)), float64(a.there.logical(a.there.h))
+	l, r := a.dimensions()
+	w, h := float64(l.w), float64(l.h)
+	u, v := float64(r.w), float64(r.h)
 	dx, dy := 0., 0.
 	switch a.side {
 	case leftEdge:

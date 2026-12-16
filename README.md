@@ -1,4 +1,4 @@
-# TwinFlow 0.8.0 免驱测试版
+# TwinFlow 0.9.0 免驱测试版
 
 [使用说明](macos/TwinFlow-测试说明.txt) · [构建与离线测试](#构建与离线测试)
 
@@ -6,7 +6,7 @@
 
 [GitHub Releases](https://github.com/zhenli1596-arch/TwinFlow/releases/latest) 提供已发布的版本。请确认两端版本支持双向控制。Mac 使用 mac.zip 中的 TwinFlow.app，Windows 解压 TwinFlow-Windows.zip 后运行 TwinFlow.exe。请放在当前用户可写的位置。Mac 使用本地临时签名，Windows 程序未签名。
 
-- 安装后在两端重新打开应用。两端均升级到 0.8.0 后可拖动屏幕排列，鼠标返回时由本机直接接手。与 0.7.0 连接时仍可使用整条边按比例跨屏。保留已有配对与剪贴板选择。从 0.6 系列首次启用双向控制，需要双方重新核对一次数字。
+- 安装后在两端重新打开应用。两端都使用 0.9.0 时，屏幕排列和跨屏位置按实际宽高换算。对方使用 0.8.0 时，沿用缩放后的桌面尺寸。与 0.7.0 连接时仍可使用整条边按比例跨屏。保留已有配对与剪贴板选择。从 0.6 系列首次启用双向控制，需要双方重新核对一次数字。
 - 打开应用后约 8 秒自动查询 GitHub，也可从 Mac 菜单栏或 Windows 托盘右键菜单点「检查更新」。无需 GitHub 账号。连接 GitHub 会产生通常的网络请求，包括来源 IP 和客户端版本。键鼠、剪贴板、设备名与配对记录不随请求发送。离线仍可使用局域网功能。
 - 仅在确认后下载当前平台的新版。程序先验证 Ed25519 签名和 SHA-256 摘要，再在原位置安装。安装后从原位置重新打开应用。只读目录、系统权限或文件占用可能阻止替换，此时可手动更新。
 - 本地执行 `sh macos/package-flow.sh` 固定生成 `dist/TwinFlow/TwinFlow.app`、`TwinFlow-Windows.zip` 和使用说明。版本记录见 Git。自行构建的副本默认也查询本项目的发布页。
@@ -26,6 +26,12 @@
 3. 松开按键和鼠标按钮，向相邻边缘移出主屏。移回或在发起控制的键盘按 F12 即可归还。Mac 上可能需要 Fn + F12。两端同时越界时由首次接受配对的一端优先。锁屏、休眠或断开时结束控制。Windows 发送期间切换本机前台窗口也会归还控制。
 4. Windows 最小化或点「×」收至托盘，Mac 关闭窗口后留在菜单栏。手动断开或停止共享可暂停连接。完全退出后停止监听及同步。无开机启动项。
 
+### 显示器尺寸
+
+- 两端都会在本机列出活动显示器。每台电脑只选主屏参与排列，不传送显示器型号、序列号或其他屏幕信息。
+- 自动值不准确时，在 Mac「排列屏幕…」或 Windows「校准尺寸」中填写一块或两块显示器的对角线英寸数，例如 23.8 或 27。范围为 4 到 200 英寸，最多一位小数。校准时使用当前桌面宽高比。Mac 点「完成」，Windows 点「保存」，两端同步记住该配对的校准值。更换主屏后可清空对应输入框，或点「恢复自动」后保存。
+- 两块屏幕的尺寸都可用时，改变系统缩放不会改变它们在图中的大小。图中的位置需按桌面摆放手动对齐。两块屏幕并排时，指针以相同的实际高度穿过绿线。上下排列时，按相同的横向位置换算。任何一端缺少尺寸时，两端都暂按桌面比例排列，补填后生效。
+
 ## 双向剪贴板
 
 1. 首次键鼠连接后，点击任意一端的「双向剪贴板」，再从另一端开启确认。首次授权前不读取剪贴板。双方同意后，任一端可直接开关，不中断键鼠。重连会恢复上次的选择，如果记录不一致则暂停同步。取消配对会删除该设备的授权。
@@ -38,7 +44,7 @@
 
 ## 键鼠与连接
 
-- 排列依据系统缩放后的主屏桌面尺寸。只有接壤的边缘可以穿过，错开部分会挡住指针。斜向穿屏按轨迹与边缘的交点计算，保留越界余量。接鼠标的一端跟踪指针位置并直接处理返回，可立即反向穿屏。F12 仍会返回本机对应边缘的中部。
+- 只有接壤的边缘可以穿过，错开部分会挡住指针。斜向穿屏按轨迹与边缘的交点计算，保留越界余量。接鼠标的一端跟踪指针位置并直接处理返回，可立即反向穿屏。F12 仍会返回本机对应边缘的中部。
 - 同系统键位保持原样。跨系统默认 Windows Ctrl 对应 Mac Command，Windows Win 对应 Mac Control。可以在 Mac「按键与手势」里关闭互换。系统保留快捷键和媒体键可能由本机处理。
 - 字母、数字、退格和方向键按接收端设置重复。发送端约每 50 毫秒确认普通键的按住状态，接收端超过 150 毫秒未收到确认就暂停连发。松键、返回、停止共享或断开会清除连发状态。
 
@@ -49,9 +55,20 @@ Mac 上单独开启本地增强即可用滚轮平滑、惯性、反转、按键�
 - Windows 新窗口采用 Win32 自绘、系统字体及原生按钮与输入框。Win11 风格，跟随系统应用主题，支持浅色与深色。预览用相同绘图布局及 Mac 代绘文字。
 - 仅在可信私人 IPv4 子网使用。UDP 49382 用于发现，未配对时接收方会响应设备名。配对后发现请求与响应包含随机数和 HMAC。TCP 49381 用于比较数字和后续的双向认证键鼠连接。
 - 首次配对的临时 TLS 连接只用来核对设备，未预置信任。双方先交换随机数和名称的哈希承诺，再交换原文，将握手、随机数和设备名绑定到核对数字及新配对密钥。双方确认后另建 TLS 1.3 连接，采用双向控制协议和独立剪贴板通道。
-- 配对记录含对端名称、地址、密钥、连接角色、屏幕方向、相对偏移和剪贴板选择。Mac 写入当前用户的 ~/Library/Application Support/TwinFlow/pair-v3.dat，文件权限 0600。Windows 在 %APPDATA% 下的 TwinFlow 目录使用 [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 保护记录。取消配对会删除本机记录。
+- 配对记录含对端名称、地址、密钥、连接角色、屏幕方向、相对偏移、尺寸校准值和剪贴板选择。Mac 写入当前用户的 ~/Library/Application Support/TwinFlow/pair-v3.dat，文件权限 0600。Windows 在 %APPDATA% 下的 TwinFlow 目录使用 [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 保护记录。取消配对会删除本机记录。
 
 只支持主屏，不支持锁屏、安全桌面、跨屏拖拽或控制高权限窗口。新版本四种组合均待真实双机验证。已验证构建、协议模拟、同意与撤销、文本和文件双向传输模拟、截图格式转换、Mac 独立测试剪贴板的文件地址与文字读写。Windows 文件资源管理器和 Mac 访达的实际跨机粘贴待验证。请先退出其他共享或鼠标增强工具。
+
+## 源码目录
+
+| 目录 | 用途 |
+| --- | --- |
+| [cmd/twinflow](cmd/twinflow) | 两端应用、配对、跨屏计算和系统输入。带 `flow` 标签构建免驱版，不带时构建备用 TwinHID。 |
+| [internal/monitor](internal/monitor) | Mac 与 Windows 显示器枚举、主屏选择和物理尺寸读取 |
+| [internal/clipboard](internal/clipboard) | 剪贴板文件、截图格式和缓存处理 |
+| [internal/updater](internal/updater) | 更新验签、校验和安装 |
+| [cmd/twinrelease](cmd/twinrelease) | 制作签名更新包 |
+| [macos](macos) | 双端构建、图标资源、滚轮算法及驱动辅助工具 |
 
 ## 构建与离线测试
 
@@ -61,10 +78,10 @@ Mac 上单独开启本地增强即可用滚轮平滑、惯性、反转、按键�
 sh macos/package-flow.sh
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --self-test
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --clipboard-test
-go test -race -tags flow ./...
-TWINFLOW_TEST_IDLE=120s go test -race -tags flow -count=1 -run '^TestIdleSession$' .
-go vet -tags flow ./...
-GOOS=windows GOARCH=amd64 go vet -tags flow ./...
+go test -race -tags flow ./cmd/... ./internal/...
+TWINFLOW_TEST_IDLE=120s go test -race -tags flow -count=1 -run '^TestIdleSession$' ./cmd/twinflow
+go vet -tags flow ./cmd/... ./internal/...
+GOOS=windows GOARCH=amd64 go vet -tags flow ./cmd/... ./internal/...
 clang -std=c11 -Wall -Werror macos/test_motion.c -o /tmp/twinflow-test && /tmp/twinflow-test
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --preview > /tmp/twinflow-preview.png
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --preview --layout-view > /tmp/twinflow-layout.png
@@ -74,8 +91,8 @@ clang -std=c11 -Wall -Werror macos/test_motion.c -o /tmp/twinflow-test && /tmp/t
 
 ```sh
 out=$(mktemp -d)
-TWINFLOW_PREVIEW_DIR="$out" go test -tags flow -run '^TestPanel$' -count=1
-swift macos/panel-preview.swift "$out/nearby" "$out/dark" "$out/pair"
+TWINFLOW_PREVIEW_DIR="$out" go test -tags flow -run '^TestPanel$' -count=1 ./cmd/twinflow
+swift macos/panel-preview.swift "$out/nearby" "$out/dark" "$out/size" "$out/pair"
 echo "$out"
 ```
 
@@ -95,7 +112,7 @@ Windows 11 x64 发送，Apple Silicon Mac 接收。当前为命令行原型。�
 
 ```sh
 ./dist/TwinHID-driver/TwinHID --self-test
-go test -race ./...
+go test -race ./cmd/... ./internal/...
 ```
 
 适配目标为官方 9.0.0 安装包、驱动 1.8.0、客户端协议 7。构建时将该版本的完整上游源码目录作为参数传给 `sh macos/build-bridge.sh /path/to/Karabiner-DriverKit-VirtualHIDDevice`。桥接程序使用官方 C++ 客户端，按需拆分超出 ±127 的位移，保留总位移，滚轮增量只发送一次。
@@ -138,13 +155,13 @@ python3 macos/sign.py "$PROFILE" --bundle-id "$BUNDLE_ID" --sign
 
 ```sh
 mkdir -p dist/TwinHID-driver
-go test ./...
+go test ./cmd/... ./internal/...
 python3 -B -m unittest discover -s macos
-go build -ldflags="-s -w" -o dist/TwinHID-driver/TwinHID .
-GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o dist/TwinHID-driver/TwinHID.exe .
+go build -ldflags="-s -w" -o dist/TwinHID-driver/TwinHID ./cmd/twinflow
+GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o dist/TwinHID-driver/TwinHID.exe ./cmd/twinflow
 ```
 
-- pair.go 与 link.go 负责两端配对、TLS 1.3、固定长度消息和接收状态机。TLS 身份由随机会话密钥按角色分别派生，双方校验证书。
+- cmd/twinflow 下的 pair.go 与 link.go 负责两端配对、TLS 1.3、固定长度消息和接收状态机。TLS 身份由随机会话密钥按角色分别派生，双方校验证书。
 - main_windows.go 负责 Windows Raw Input、焦点和切换。input.go 将扫描码和鼠标状态编码为 HID 报告。
 - hid_darwin.go 使用 Security 的 SecTask 接口检查权限，通过 SDK 的 IOKit/hidsystem/IOHIDUserDevice.h 创建设备并提交带时间戳的输入报告。
 - 反向控制可复用配对和报告格式。需要另写 Mac 采集模块、Windows 接收模块和反向边缘策略。若用 [Windows VHF](https://learn.microsoft.com/en-us/windows-hardware/drivers/hid/virtual-hid-framework--vhf-)，还需单独构建、签名、部署 HID 源驱动。

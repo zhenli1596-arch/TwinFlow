@@ -29,11 +29,11 @@ func TestPrivateStorage(t *testing.T) {
 	if other.Clip != clipNew {
 		t.Fatal("old pair silently enabled sharing")
 	}
-	enable := func(b *bond) { b.Clip = clipOn }
+	enable := func(b *bond) { b.Clip = clipOn; b.Sizes = calibration{270, 238} }
 	if e = changeBond(ctx, rec.Key, enable); e != nil {
 		t.Fatal(e)
 	}
-	if other, e = loadBond(); e != nil || other.Clip != clipOn {
+	if other, e = loadBond(); e != nil || other.Clip != clipOn || other.Sizes != (calibration{270, 238}) {
 		t.Fatal("consent not persisted")
 	}
 	if e = changeBond(ctx, bytes.Repeat([]byte{9}, 32), enable); e == nil {
@@ -58,7 +58,7 @@ func TestPrivateStorage(t *testing.T) {
 	if e = storeBond(ctx, rec); e != nil {
 		t.Fatal(e)
 	}
-	if other, e = loadBond(); e != nil || other.Clip != clipNew {
+	if other, e = loadBond(); e != nil || other.Clip != clipNew || other.Sizes != (calibration{}) {
 		t.Fatal("new device inherited old permission")
 	}
 }

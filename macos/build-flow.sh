@@ -38,8 +38,8 @@ cat > "$dest/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>TwinFlow</string>
 <key>CFBundleIconFile</key><string>TwinFlow.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.8.0</string>
-<key>CFBundleVersion</key><string>16</string>
+<key>CFBundleShortVersionString</key><string>0.9.0</string>
+<key>CFBundleVersion</key><string>17</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSUIElement</key><true/>
 <key>LSMultipleInstancesProhibited</key><true/>
@@ -49,7 +49,7 @@ cat > "$dest/Info.plist" <<'PLIST'
 <key>NSAccessibilityUsageDescription</key><string>向目标应用发送键鼠操作并处理鼠标滚动与手势。</string>
 </dict></plist>
 PLIST
-go build -trimpath -buildvcs=false -tags flow -ldflags="-s -w" -o "$dest/MacOS/TwinFlow" .
+go build -trimpath -buildvcs=false -tags flow -ldflags="-s -w" -o "$dest/MacOS/TwinFlow" ./cmd/twinflow
 mkdir -p "$dest/Resources"
 cp macos/flowmark/TwinFlow-Flowmark.icns "$dest/Resources/TwinFlow.icns"
 plutil -lint "$dest/Info.plist"
@@ -65,8 +65,10 @@ fi
 out="$outdir/TwinFlow.exe"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/twinflow-win.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
-cp ./*.go ./*.h ./*.m go.mod "$stage/"
+mkdir -p "$stage/cmd/twinflow"
+cp go.mod "$stage/"
+cp cmd/twinflow/*.go "$stage/cmd/twinflow/"
 cp -R internal "$stage/"
 if [ -f go.sum ]; then cp go.sum "$stage/"; fi
-python3 macos/flowmark/build_windows_icon.py macos/flowmark/TwinFlow-Flowmark.ico "$stage/flowicon_windows_amd64.syso"
-(cd "$stage"; GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -tags flow -ldflags="-s -w -H=windowsgui" -o "$out" .)
+python3 macos/flowmark/build_windows_icon.py macos/flowmark/TwinFlow-Flowmark.ico "$stage/cmd/twinflow/flowicon_windows_amd64.syso"
+(cd "$stage"; GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -buildvcs=false -tags flow -ldflags="-s -w -H=windowsgui" -o "$out" ./cmd/twinflow)

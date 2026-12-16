@@ -1,6 +1,4 @@
-//go:build flow
-
-package main
+package clipboard
 
 import (
 	"bytes"
@@ -8,8 +6,16 @@ import (
 	"image/png"
 )
 
+func ValidPNG(b []byte) bool {
+	if len(b) == 0 || len(b) > Limit {
+		return false
+	}
+	cfg, e := png.DecodeConfig(bytes.NewReader(b))
+	return e == nil && cfg.Width <= 16384 && cfg.Height <= 16384 && cfg.Width*cfg.Height <= 16000000
+}
+
 // Windows CF_DIB uses padded BGR rows, usually bottom up.
-func dibPNG(b []byte) []byte {
+func DIBToPNG(b []byte) []byte {
 	if len(b) < 40 {
 		return nil
 	}
@@ -61,8 +67,8 @@ func dibPNG(b []byte) []byte {
 	}
 	return out.Bytes()
 }
-func pngDIB(b []byte) []byte {
-	if !validClip(item{2, b}) {
+func PNGToDIB(b []byte) []byte {
+	if !ValidPNG(b) {
 		return nil
 	}
 	img, e := png.Decode(bytes.NewReader(b))

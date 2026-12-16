@@ -127,5 +127,12 @@ func redraw() {
 	} else {
 		win("ShowWindow", ui.address, 0)
 	}
+	for _, h := range ui.sizeEdits {
+		if ui.Calibrating {
+			win("ShowWindow", h, 8)
+		} else {
+			win("ShowWindow", h, 0)
+		}
+	}
 	invalid(ui.window)
 }

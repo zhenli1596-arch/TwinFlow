@@ -50,9 +50,10 @@ const repeatTimer = 2
 
 func (s *winScreen) placed(side edgeSide) {
 	endDrag(false)
+	ui.Calibrating = false
 	ui.Side = side
 	if connected != nil {
-		ui.Plan = connected.plan()
+		ui.Plan = connected.arrangement
 	}
 	ui.rec.Side = side
 	ui.Status = "向" + side.label() + "移出相邻边缘可控制对方，移回或按 F12 返回。"
@@ -67,7 +68,9 @@ func (s *winScreen) placed(side edgeSide) {
 func (s *winScreen) home(l landing) { restoreAt(l.ratio, l.inset) }
 func (s *winScreen) display() display {
 	w, h := monitorSize()
-	return display{w, h, max(96, int(win("GetDpiForSystem"))), 1000, 0}
+	m := newDisplay(w, h, max(96, int(win("GetDpiForSystem"))), 1000, 0)
+	m.panel = detectedPanel(w, h)
+	return m
 }
 func (s *winScreen) moveTo(x, y int) error { return s.mouse.move(x, y) }
 func (s *winScreen) enter(l landing) error {
@@ -80,6 +83,8 @@ func (s *winScreen) enter(l landing) error {
 	}
 	armed = false
 	endDrag(false)
+	ui.Calibrating = false
+	ui.Plan = connected.arrangement
 	ui.Receiving = true
 	s.mouse = pcMouse{w: w, h: h, side: ui.Side, inject: pcPointer}
 	var delay, speed uint32 = 1, 20

@@ -9,12 +9,17 @@ import (
 
 var errDisplay = errors.New("主屏尺寸已更改，正在重连")
 
-// Native coordinates are Quartz points or Windows pixels. The shared desktop
-// uses logical dimensions (96 units per inch on Windows) on both axes.
+// Native coordinates are Quartz points or Windows pixels. DPI is only
+// needed for the logical fallback and compatibility with 0.8 peers.
 type display struct {
 	w, h, dpi int
 	gain      int  // thousandths, incoming pointer only
 	gestures  byte // buttons whose drags are gestures rather than motion
+	panel     panelSize
+}
+
+func newDisplay(w, h, dpi, gain int, gestures byte) display {
+	return display{w: w, h: h, dpi: dpi, gain: gain, gestures: gestures}
 }
 
 func (m display) valid() bool {
@@ -35,24 +40,35 @@ func (m display) packet() frame {
 
 func readDisplay(f frame) display {
 	options := le.Uint16(f[7:])
-	return display{int(le.Uint16(f[1:])), int(le.Uint16(f[3:])), int(le.Uint16(f[5:])), int(options & 4095), byte(options>>11) & 28}
+	return newDisplay(int(le.Uint16(f[1:])), int(le.Uint16(f[3:])), int(le.Uint16(f[5:])), int(options&4095), byte(options>>11)&28)
 }
 
 // Shift is the distance between the two centres along the common edge,
 // positive down or right. Swapping computers just negates this value.
+type alignment struct {
+	side  edgeSide
+	shift int
+	sizes calibration
+}
+
+func (v alignment) reverse() alignment {
+	return alignment{v.side.opposite(), -v.shift, calibration{v.sizes.Peer, v.sizes.Local}}
+}
+
 type arrangement struct {
 	here, there display
-	side        edgeSide
-	shift       int
+	alignment
+	calibratable bool
 }
 
 func (a arrangement) reverse() arrangement {
-	return arrangement{a.there, a.here, a.side.opposite(), -a.shift}
+	return arrangement{a.there, a.here, a.alignment.reverse(), a.calibratable}
 }
 func (a arrangement) ready() bool { return a.here.valid() && a.there.valid() && a.side.valid() }
 
 func (a arrangement) spans() (int, int) {
-	return a.here.logical(a.side.span(a.here.w, a.here.h)), a.there.logical(a.side.span(a.there.w, a.there.h))
+	l, r := a.dimensions()
+	return a.side.span(l.w, l.h), a.side.span(r.w, r.h)
 }
 
 // Keep at least a small piece of seam, even after a resolution change.
@@ -102,14 +118,25 @@ func (a arrangement) land(along, normal, tangent float64) (landing, bool) {
 	if !ok {
 		return landing{}, false
 	}
-	scale := float64(a.there.dpi) / float64(a.here.dpi)
+	normalScale := float64(a.there.dpi) / float64(a.here.dpi)
+	tangentScale := normalScale
+	if l, r, ok := a.physicalSizes(); ok {
+		// Convert only the remainder of the edge-crossing report. Subsequent
+		// movement is still controlled by the destination's pointer gain.
+		sx := float64(a.there.w-1) * float64(l.Width) / (float64(a.here.w-1) * float64(r.Width))
+		sy := float64(a.there.h-1) * float64(l.Height) / (float64(a.here.h-1) * float64(r.Height))
+		normalScale, tangentScale = sx, sy
+		if a.side >= topEdge {
+			normalScale, tangentScale = sy, sx
+		}
+	}
 	span := a.side.span(a.there.w, a.there.h)
 	depth := a.there.w
 	if a.side >= topEdge {
 		depth = a.there.h
 	}
-	return landing{edgeRatio(int(math.Round(target+tangent*scale)), span),
-		min(depth-1, max(0, int(math.Round(normal*scale))))}, true
+	return landing{edgeRatio(int(math.Round(target+tangent*tangentScale)), span),
+		min(depth-1, max(0, int(math.Round(normal*normalScale))))}, true
 }
 func (l landing) point(m display, side edgeSide) vector {
 	x, y := side.point(edgeRow(l.ratio, side.span(m.w, m.h)), l.inset, m.w, m.h)
@@ -182,21 +209,23 @@ func (t *traversal) advance(a arrangement, dx, dy int, buttons byte) (landing, b
 	return landing{}, false
 }
 
-func (d *duplex) plan() arrangement {
-	return arrangement{d.here, d.there, d.side, d.shift}
-}
-
 func (d *duplex) refreshDisplay() error {
 	if !d.seamless {
 		return nil
 	}
 	m := d.screen.display()
+	if !d.calibratable {
+		m.panel = panelSize{}
+	}
 	if !m.valid() {
 		return errDisplay
 	}
 	if d.here != m {
-		if d.here.valid() && (d.here.w != m.w || d.here.h != m.h || d.here.dpi != m.dpi) {
+		if d.here.valid() && (d.here.w != m.w || d.here.h != m.h || d.here.dpi != m.dpi || d.here.panel != m.panel) {
 			return errDisplay // begin a fresh session after a monitor change
+		}
+		if d.calibratable && !d.here.valid() {
+			d.emit(panelPacket(m.panel))
 		}
 		d.here = m
 		d.emit(m.packet())
@@ -211,10 +240,10 @@ func (d *duplex) crossing(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
 	if !d.seamless {
 		return d.side.crossing(armed, x, y, dx, dy, w, h)
 	}
-	if !d.plan().ready() || w != d.here.w || h != d.here.h || x < 0 || y < 0 || x >= w || y >= h {
+	if !d.arrangement.ready() || w != d.here.w || h != d.here.h || x < 0 || y < 0 || x >= w || y >= h {
 		return 0, false
 	}
-	entry, ok := d.path.cross(d.plan(), vector{float64(x), float64(y)}, vector{float64(dx), float64(dy)})
+	entry, ok := d.path.cross(d.arrangement, vector{float64(x), float64(y)}, vector{float64(dx), float64(dy)})
 	if !ok {
 		return 0, false
 	}
@@ -249,7 +278,7 @@ func (d *duplex) routeMouse(p frame) {
 	dx, dy := int(int16(le.Uint16(p[2:]))), int(int16(le.Uint16(p[4:])))
 	if (dx != 0 || dy != 0) && t.gesture == 0 {
 		x, y := t.at.pixels()
-		end, back := t.advance(d.plan(), dx, dy, p[1])
+		end, back := t.advance(d.arrangement, dx, dy, p[1])
 		if nx, ny := t.at.pixels(); nx != x || ny != y {
 			d.sendPoint()
 		}

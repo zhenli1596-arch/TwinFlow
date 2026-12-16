@@ -16,7 +16,8 @@ func TestPanel(t *testing.T) {
 	views := map[string]panelState{
 		"nearby": {Name: "MacBook Pro", MyIP: "192.168.1.21", IP: "192.168.1.26", Count: 1},
 		"pair":   {Name: "MacBook Pro", Pin: "87251694", Waiting: true, Status: "数字一致再确认。确认后，两台电脑可以互相控制键盘和鼠标。"},
-		"dark":   {Dark: true, Side: leftEdge, Plan: arrangement{display{2560, 1440, 144, 1000, 0}, display{1920, 1080, 96, 1000, 0}, leftEdge, -260}, Peer: macOS, Name: "Studio", IP: "192.168.1.26", Connected: true, Trusted: true, Clip: clipActive, Status: "向左移出相邻边缘可控制对方，移回或按 F12 返回。"},
+		"dark":   {Dark: true, Side: leftEdge, Plan: previewArrangement().reverse(), Peer: macOS, Name: "Studio", IP: "192.168.1.26", Connected: true, Trusted: true, Clip: clipActive, Status: "向左移出相邻边缘可控制对方，移回或按 F12 返回。"},
+		"size":   {Plan: previewArrangement().reverse(), Side: leftEdge, Calibrating: true, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipActive},
 		"manual": {Manual: true, Paused: true, Status: "请输入对方电脑显示的局域网 IPv4。"},
 		"search": {Scanning: true},
 	}

@@ -18,3 +18,15 @@ int connectScreen(int id,int peer,const char *name);
 void disconnectScreen(int id);
 void nearbyMenu(int id,const char *list);
 void localDisplay(int *w,int *h,int *gain,int *mask);
+
+typedef struct {
+    double x, y, width, height;
+    double labelWidth, labelHeight;
+    double automaticInches, manualInches;
+} LayoutScreen;
+
+typedef struct {
+    LayoutScreen screens[2];
+    double fromX, fromY, toX, toY;
+    int canCalibrate, physical;
+} LayoutPreview;

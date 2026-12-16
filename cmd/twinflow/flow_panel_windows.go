@@ -19,6 +19,7 @@ const (
 
 type controls struct {
 	panelState
+	sizeEdits                               [2]uintptr
 	window, instance, address, brush, hover uintptr
 	fonts                                   map[[2]int]uintptr
 	buttons                                 map[int]uintptr
@@ -52,7 +53,7 @@ func readText(h uintptr) string {
 func init() {
 	route = &remoteRoute{start: startRoute, stop: stopRoute, valid: validRoute, paint: paintRoute,
 		side:    func() edgeSide { return ui.Side },
-		blocked: func() bool { return connected == nil || connected.receiving || ui.drag != nil },
+		blocked: func() bool { return connected == nil || connected.receiving || ui.drag != nil || ui.Calibrating },
 		cross: func(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
 			return connected.crossing(armed, x, y, dx, dy, w, h)
 		},
@@ -237,6 +238,7 @@ func watchWindows(addr string) {
 			devices := [2]device{{1, 2, 1, 0}, {1, 6, 1, 0}}
 			win("RegisterRawInputDevices", uintptr(unsafe.Pointer(&devices)), 2, unsafe.Sizeof(devices[0]))
 			endDrag(false)
+			ui.Calibrating = false
 			ui.Plan = arrangement{}
 			ui.Connected = false
 			ui.Receiving = false
@@ -274,6 +276,51 @@ func choose() {
 		redraw()
 	}
 }
+func updateSizePreview() {
+	if !ui.Calibrating || connected == nil {
+		return
+	}
+	sizes, valid := parseCalibration(readText(ui.sizeEdits[0]), readText(ui.sizeEdits[1]))
+	ui.InvalidSize = !valid
+	if valid {
+		ui.Plan.sizes = sizes
+	}
+	redraw()
+}
+
+func editSize(id int) {
+	if connected == nil || active || ui.Receiving || !connected.calibratable || !connected.ready() {
+		return
+	}
+	switch id {
+	case sizeID:
+		for i, v := range []int{connected.sizes.Local, connected.sizes.Peer} {
+			label(ui.sizeEdits[i], diagonalText(v))
+		}
+		ui.Calibrating, ui.InvalidSize = true, false
+		redraw()
+		win("SetFocus", ui.sizeEdits[0])
+		win("SendMessageW", ui.sizeEdits[0], 0xb1, 0, ^uintptr(0))
+	case autoSizeID:
+		for _, h := range ui.sizeEdits {
+			label(h, "")
+		}
+		updateSizePreview()
+	case cancelSizeID, saveSizeID:
+		if !ui.Calibrating || (id == saveSizeID && ui.InvalidSize) {
+			return
+		}
+		proposal := ui.Plan.alignment
+		ui.Calibrating = false
+		ui.Plan = connected.arrangement
+		if id == saveSizeID && proposal != ui.Plan.alignment {
+			chooseLayout(proposal)
+		}
+		redraw()
+		win("SetFocus", ui.buttons[sizeID])
+	}
+}
+
 func invoke(id int) {
 	if ui.confirm != nil {
 		if id != primaryID && id != manualID {
@@ -287,6 +334,9 @@ func invoke(id int) {
 		return
 	}
 	switch id {
+	case sizeID, autoSizeID, cancelSizeID, saveSizeID:
+		editSize(id)
+		return
 	case primaryID:
 		if ui.Waiting {
 			stopNetwork()
@@ -401,10 +451,10 @@ func endDrag(apply bool) {
 		win("ReleaseCapture")
 	}
 	if connected != nil {
-		ui.Plan = connected.plan()
+		ui.Plan = connected.arrangement
 		ui.Side = ui.Plan.side
 		if apply && proposal.ready() && proposal != ui.Plan {
-			chooseLayout(proposal.side, proposal.shift)
+			chooseLayout(proposal.alignment)
 		}
 	}
 	redraw()
@@ -421,7 +471,7 @@ func panelProc(h, id, w, l uintptr) uintptr {
 	}
 	switch id {
 	case 0x201: // WM_LBUTTONDOWN
-		if ui.Connected && !active && !ui.Receiving && ui.drag == nil {
+		if ui.Connected && !active && !ui.Receiving && !ui.Calibrating && ui.drag == nil {
 			x, y := dragPoint(l)
 			if ui.drag = beginDrag(ui.Plan, panelDiagram, x, y); ui.drag != nil {
 				win("SetCapture", h)
@@ -494,6 +544,10 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		}
 		return 0
 	case 0x111:
+		if w>>16 == 0x300 && l != 0 && (l == ui.sizeEdits[0] || l == ui.sizeEdits[1]) {
+			updateSizePreview()
+			return 0
+		}
 		if ui.panel != nil && w>>16 == 0 {
 			for _, a := range ui.panel.Buttons {
 				if a.Enabled && a.ID == int(w&0xffff) && l == ui.buttons[a.ID] {
@@ -560,7 +614,7 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		gdi("SetBkColor", w, colorRef(p.card))
 		return ui.brush
 	case 0x20:
-		if w == h && l&0xffff == 1 && ui.Connected && !ui.Receiving && ui.Plan.ready() {
+		if w == h && l&0xffff == 1 && ui.Connected && !ui.Receiving && !ui.Calibrating && ui.Plan.ready() {
 			var pt point
 			win("GetCursorPos", uintptr(unsafe.Pointer(&pt)))
 			win("ScreenToClient", h, uintptr(unsafe.Pointer(&pt)))
@@ -636,6 +690,15 @@ func runPanel(inst uintptr) error {
 	ui.address = win("CreateWindowExW", 0, uintptr(unsafe.Pointer(wide("EDIT"))), 0, 0x40010080, px(138), px(316), px(262), px(23), ui.window, 1100, inst, 0)
 	win("SendMessageW", ui.address, 0x30, font(15, 400), 1)
 	win("SendMessageW", ui.address, 0xc5, 32, 0)
+	for i, r := range sizeFields {
+		h := win("CreateWindowExW", 0, uintptr(unsafe.Pointer(wide("EDIT"))), 0, 0x40010081, px(r.X+4), px(r.Y+6), px(r.W-8), px(20), ui.window, uintptr(1101+i), inst, 0)
+		if h == 0 {
+			return fmt.Errorf("无法创建屏幕尺寸输入框")
+		}
+		ui.sizeEdits[i] = h
+		win("SendMessageW", h, 0x30, font(14, 400), 1)
+		win("SendMessageW", h, 0xc5, 12, 0)
+	}
 	load()
 	redraw()
 	if ui.address == 0 || ui.buttons[primaryID] == 0 {
@@ -651,6 +714,16 @@ func runPanel(inst uintptr) error {
 	win("SetFocus", ui.window)
 	var msg message
 	for int32(win("GetMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0)) > 0 {
+		if ui.Calibrating && msg.id == 0x100 && (msg.wnd == ui.sizeEdits[0] || msg.wnd == ui.sizeEdits[1]) {
+			if msg.w == 13 {
+				editSize(saveSizeID)
+				continue
+			}
+			if msg.w == 0x1b {
+				editSize(cancelSizeID)
+				continue
+			}
+		}
 		if msg.wnd == ui.address && msg.id == 0x100 && msg.w == 13 {
 			connect()
 			continue

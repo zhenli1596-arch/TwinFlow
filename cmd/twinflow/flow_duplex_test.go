@@ -32,14 +32,14 @@ func TestDuplex(t *testing.T) {
 			s, c := pair(t, false)
 			ctx := context.Background()
 			type result struct {
-				enabled bool
+				enabled layoutSupport
 				b       bond
 				p       platform
 				err     error
 			}
 			resultCh := make(chan result, 1)
 			go func() {
-				b, p, enabled, err := negotiatePeer(ctx, connectionResult{c: s.(*tls.Conn), rec: bond{Role: listenRole, Shift: 183}}, true, local, 0, nil)
+				b, p, enabled, err := negotiatePeer(ctx, connectionResult{c: s.(*tls.Conn), rec: bond{Role: listenRole, Shift: 183, Sizes: calibration{270, 238}}}, true, local, 0, nil)
 				resultCh <- result{enabled, b, p, err}
 			}()
 			hello, err := read(c)
@@ -48,7 +48,7 @@ func TestDuplex(t *testing.T) {
 			}
 			b, p, enabled, err := negotiatePeer(ctx, connectionResult{c: c.(*tls.Conn), hello: hello, rec: bond{Role: dialRole}}, false, peer, 0, nil)
 			a := <-resultCh
-			if !a.enabled || !enabled || b.Shift != -183 || a.err != nil || err != nil || a.p != peer || p != local || a.b.Side.opposite() != b.Side {
+			if !a.enabled.seamless || !enabled.seamless || !enabled.calibratable || !a.enabled.calibratable || b.Shift != -183 || b.Sizes != (calibration{238, 270}) || a.err != nil || err != nil || a.p != peer || p != local || a.b.Side.opposite() != b.Side {
 				t.Fatal(a.err, err, a.p, p)
 			}
 			var screens [2]testScreen
@@ -57,9 +57,9 @@ func TestDuplex(t *testing.T) {
 			var saved [2]edgeSide
 			for i := range nodes {
 				saved[i] = initialSide([]platform{local, peer}[i], []platform{peer, local}[i], i == 0)
-				nodes[i] = duplex{server: i == 0, side: saved[i], screen: &screens[i],
+				nodes[i] = duplex{server: i == 0, arrangement: arrangement{alignment: alignment{side: saved[i]}}, screen: &screens[i],
 					emit: func(f frame) { packets[1-i] = append(packets[1-i], f) },
-					save: func(s edgeSide, _ int) error { saved[i] = s; return nil }}
+					save: func(v alignment) error { saved[i] = v.side; return nil }}
 			}
 			flush := func() {
 				for len(packets[0])+len(packets[1]) > 0 {
@@ -74,7 +74,7 @@ func TestDuplex(t *testing.T) {
 				}
 			}
 			for dir := leftEdge; dir <= bottomEdge; dir++ {
-				if err := nodes[1].change(dir, 0); err != nil {
+				if err := nodes[1].change(alignment{side: dir}); err != nil {
 					t.Fatal(err)
 				}
 				flush()
@@ -167,7 +167,24 @@ func TestOlderPeer(t *testing.T) {
 		done <- send(c, old)
 	}()
 	b, _, enabled, err := negotiatePeer(context.Background(), connectionResult{c: s.(*tls.Conn), rec: bond{Role: listenRole, Side: rightEdge}}, true, macOS, 0, nil)
-	if err != nil || <-done != nil || enabled || b.Side != rightEdge {
+	if err != nil || <-done != nil || enabled.seamless || enabled.calibratable || b.Side != rightEdge {
 		t.Fatal("0.7.0 compatibility", err, enabled)
+	}
+}
+
+func TestLogicalPeer(t *testing.T) {
+	s, c := pair(t, false)
+	old := frame{ready, 0, 0, 0, 4, byte(windowsOS), byte(leftEdge), byte(dialRole), layoutFeature}
+	done := make(chan frame, 1)
+	go func() {
+		_, _ = read(c)
+		_ = send(c, old)
+		f, _ := read(c)
+		done <- f
+	}()
+	rec := bond{Role: listenRole, Side: rightEdge, Shift: 48, Sizes: calibration{270, 320}}
+	b, _, support, err := negotiatePeer(context.Background(), connectionResult{c: s.(*tls.Conn), rec: rec}, true, macOS, 0, nil)
+	if err != nil || !support.seamless || support.calibratable || b.Sizes != (calibration{}) || <-done != (alignment{side: leftEdge, shift: -48}).packet(placementCommit) {
+		t.Fatal("0.8 compatibility", support, err)
 	}
 }

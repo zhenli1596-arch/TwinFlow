@@ -22,6 +22,10 @@ const (
 	rightID
 	topID
 	bottomID
+	sizeID
+	autoSizeID
+	cancelSizeID
+	saveSizeID
 )
 
 // Leave a margin above the taskbar on compact, high-scaling displays.
@@ -56,6 +60,7 @@ func colors(dark bool) appearance {
 
 type panelState struct {
 	Plan                                                                 arrangement
+	Calibrating, InvalidSize                                             bool
 	Side                                                                 edgeSide
 	Peer                                                                 platform
 	MyIP                                                                 string
@@ -131,6 +136,30 @@ func (c *scene) action(id, x, y, w, h int, title string, enabled bool) {
 }
 
 var panelDiagram = tile{37, 84, 248, 137}
+var sizeFields = [2]area{{339, 119, 82, 30}, {474, 119, 82, 30}}
+
+func (c *scene) calibrationControls(v panelState, p appearance) {
+	c.text(302, 82, 160, 26, "校准尺寸（英寸）", 15, 600, p.ink, false)
+	c.action(autoSizeID, 473, 82, 83, 26, "恢复自动", true)
+	for i, r := range sizeFields {
+		c.text(r.X-36, r.Y, 36, r.H, []string{"本机", "对方"}[i], 13, 500, p.ink, false)
+		c.box(float64(r.X), float64(r.Y), float64(r.W), float64(r.H), 5, p.edge)
+		c.box(float64(r.X+1), float64(r.Y+1), float64(r.W-2), float64(r.H-2), 4, p.card)
+	}
+	auto := func(m display) string {
+		if !m.panel.Valid() {
+			return "未知"
+		}
+		return diagonalText(m.panel.Inches10()) + "″"
+	}
+	note := "留空自动   ·   本机 " + auto(v.Plan.here) + "   对方 " + auto(v.Plan.there)
+	if v.InvalidSize {
+		note = "请输入 4 到 200 的数字，最多一位小数"
+	}
+	c.text(303, 154, 263, 22, note, 12, 400, p.sub, false)
+	c.action(cancelSizeID, 380, 184, 80, 33, "取消", true)
+	c.action(saveSizeID, 470, 184, 86, 33, "保存", !v.InvalidSize)
+}
 
 func layout(v panelState, dpi int) *scene {
 	p := colors(v.Dark)
@@ -169,8 +198,8 @@ func layout(v panelState, dpi int) *scene {
 	plan := v.Plan
 	editable := v.Connected && !v.Receiving && plan.ready()
 	if !plan.ready() {
-		screen := display{1920, 1080, 96, 1000, 0}
-		plan = arrangement{screen, screen, v.Side, 0}
+		screen := newDisplay(1920, 1080, 96, 1000, 0)
+		plan = arrangement{screen, screen, alignment{side: v.Side}, false}
 		if !plan.side.valid() {
 			plan.side = leftEdge
 		}
@@ -194,24 +223,37 @@ func layout(v panelState, dpi int) *scene {
 	if v.Plan.ready() {
 		c.line(g.from.x, g.from.y, g.to.x, g.to.y, 4, p.green)
 	}
-	c.text(302, 89, 260, 26, "排列屏幕", 16, 600, p.ink, false)
-	for idx, title := range []string{"左", "右", "上", "下"} {
-		c.action(leftID+idx, 302+idx*65, 126, 57, 35, title, v.Connected && !v.Receiving)
+	if v.Calibrating {
+		c.calibrationControls(v, p)
+	} else {
+		c.text(302, 89, 144, 26, "排列屏幕", 16, 600, p.ink, false)
+		if v.Plan.calibratable && v.Plan.ready() {
+			c.action(sizeID, 472, 87, 85, 29, "校准尺寸", editable)
+		}
+		for idx, title := range []string{"左", "右", "上", "下"} {
+			c.action(leftID+idx, 302+idx*65, 126, 57, 35, title, v.Connected && !v.Receiving)
+		}
+		hintLayout := "连接后可调整，两端同步保存"
+		if editable {
+			hintLayout = "拖动排列，绿线处可以穿屏"
+			if v.Plan.calibratable {
+				hintLayout = v.Plan.sizeCaption()
+			}
+		} else if v.Receiving {
+			hintLayout = "控制结束后可调整"
+		} else if v.Connected {
+			hintLayout = "两端更新到 0.8 后可拖动排列"
+		}
+		c.text(303, 168, 268, 21, hintLayout, 12, 400, p.sub, false)
+		tip := "按钮设置对方相对本机的方向"
+		if v.Plan.ready() {
+			tip = "两端更新到 0.9 后可按实际尺寸排列"
+			if v.Plan.calibratable {
+				tip = "拖动排列，绿线处穿屏，点方向居中"
+			}
+		}
+		c.text(303, 189, 268, 21, tip, 12, 400, p.sub, false)
 	}
-	hintLayout := "连接后可调整，两端同步保存"
-	if editable {
-		hintLayout = "拖动任一屏幕，松开后自动保存"
-	} else if v.Receiving {
-		hintLayout = "控制结束后可调整"
-	} else if v.Connected {
-		hintLayout = "两端更新到 0.8 后可拖动排列"
-	}
-	c.text(303, 168, 268, 21, hintLayout, 12, 400, p.sub, false)
-	tip := "按钮设置对方相对本机的方向"
-	if v.Plan.ready() {
-		tip = "绿线处可穿屏，点方向按钮可居中对齐"
-	}
-	c.text(303, 189, 268, 21, tip, 12, 400, p.sub, false)
 	subhead := "附近的电脑"
 	if v.Trusted {
 		subhead = "已配对的电脑"
@@ -368,7 +410,7 @@ func button(v panelState, a action, dpi int, hot, down, focus bool) *scene {
 			} else if hot || down {
 				bg = p.edge
 			}
-		} else if a.ID == primaryID {
+		} else if a.ID == primaryID || a.ID == saveSizeID {
 			bg = p.button
 			col = p.buttonText
 			if !a.Enabled {

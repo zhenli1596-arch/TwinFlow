@@ -3,6 +3,8 @@
 package main
 
 import (
+	"twinhi.d/local/internal/clipboard"
+
 	"runtime"
 	"strings"
 	"syscall"
@@ -58,7 +60,7 @@ func copiedPaths() ([]string, bool) {
 	}
 	query := syscall.NewLazyDLL("shell32.dll").NewProc("DragQueryFileW")
 	count, _, _ := query.Call(h, 0xffffffff, 0, 0)
-	if count == 0 || count > maxFiles {
+	if count == 0 || count > clipboard.MaxFiles {
 		return nil, true
 	}
 	paths := make([]string, 0, count)
@@ -78,7 +80,7 @@ func copiedPaths() ([]string, bool) {
 }
 func clipRead() (byte, []byte) {
 	if paths, files := copiedPaths(); files {
-		return filesItem, packFiles(paths)
+		return filesItem, clipboard.PackFiles(paths)
 	}
 	if b := loadClip(13); len(b) >= 2 {
 		u := make([]uint16, 0, len(b)/2)
@@ -92,21 +94,21 @@ func clipRead() (byte, []byte) {
 		}
 		return 1, []byte(strings.ReplaceAll(string(utf16.Decode(u)), "\r\n", "\n"))
 	}
-	return 2, dibPNG(loadClip(8))
+	return 2, clipboard.DIBToPNG(loadClip(8))
 }
 func clipWrite(k byte, b []byte) bool {
 	f := uintptr(8)
 	if k == filesItem {
-		dir, e := fileCache()
+		dir, e := clipboard.FileCache()
 		if e != nil {
 			return false
 		}
-		paths, e := stageFiles(dir, b)
+		paths, e := clipboard.StageFiles(dir, b)
 		if e != nil {
 			return false
 		}
 		f = cfHDrop
-		b = encodeDrop(paths)
+		b = clipboard.EncodeDrop(paths)
 	} else if k == 1 {
 		f = 13
 		u, e := syscall.UTF16FromString(strings.ReplaceAll(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n", "\r\n"))
@@ -118,7 +120,7 @@ func clipWrite(k byte, b []byte) bool {
 			le.PutUint16(b[j*2:], x)
 		}
 	} else {
-		b = pngDIB(b)
+		b = clipboard.PNGToDIB(b)
 	}
 	if len(b) == 0 {
 		return false
