@@ -8,11 +8,12 @@ static void showDirection(void){
     if(!linked)return;
     NSString *direction=@[@"左",@"右",@"上",@"下"][side-1];
     NSString *summary=sending?@"正在控制对方   ·   F12 返回本机":
-        remote?@"对方正在控制本机":[NSString stringWithFormat:@"向%@移出主屏即可跨屏   ·   F12 返回",direction];
+        remote?@"对方正在控制本机":[NSString stringWithFormat:@"从%@侧相接的边缘穿过   ·   F12 返回",direction];
     info.stringValue=[NSString stringWithFormat:@"已连接  %@  ·  %@\n%@",peerName,peerMac?@"Mac":@"Windows",summary];
     statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":@"";
     statusItem.button.toolTip=summary;
     layoutChoice.enabled=!sending&&!remote;
+    arrangeButton.enabled=layoutChoice.enabled&&(preview||canArrange());
 }
 static void discardTap(CFMachPortRef *port){
     if(*port){CFMachPortInvalidate(*port);CFRelease(*port);*port=NULL;}
@@ -26,19 +27,29 @@ static BOOL installTap(CFMachPortRef *port,CGEventMask mask,CGEventTapCallBack h
     CFRelease(src);
     return YES;
 }
-static void returnHome(int ratio){
+// Deliver the landing as a normal tagged move. Do not warp and wait for
+// another hardware report to refresh the app under the pointer.
+static void placeHome(CGPoint target){
+    CGEventSourceRef src=CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
+    if(src)CGEventSourceSetLocalEventsSuppressionInterval(src,0);
+    CGEventRef e=CGEventCreateMouseEvent(src,kCGEventMouseMoved,target,kCGMouseButtonLeft);
+    if(src)CFRelease(src);
+    if(e)post(e,CGEventGetFlags(e));
+    else if(!testing)CGWarpMouseCursorPosition(target);
+}
+static void returnHome(int ratio,int inset){
     if(!sending)return;
     sending=NO;armed=0;
-    discardTap(&sendTap);
-    CGWarpMouseCursorPosition(borderPoint(ratio,4));
+    placeHome(borderPoint(ratio,inset));
     if(cursorHidden)CGDisplayShowCursor(CGMainDisplayID());
     cursorHidden=NO;
-    showDirection();
+    discardTap(&sendTap);
+    dispatch_async(dispatch_get_main_queue(),^{showDirection();});
 }
 static void yieldControl(void){
     if(!sending)return;
     macForward(2,0,0);
-    returnHome(32768);
+    returnHome(32768,4);
 }
 static int usbKey(int code){
     if(code<0||code>127)return -1;
@@ -103,7 +114,7 @@ static CGEventRef forwardTap(CGEventTapProxy proxy,CGEventType t,CGEventRef e,vo
     return NULL;
 }
 static BOOL takeControl(int ratio){
-    if(IsSecureEventInputEnabled()||NSApp.modalWindow)return NO;
+    if(IsSecureEventInputEnabled()||NSApp.modalWindow||layoutSheet)return NO;
     for(int b=0;b<5;b++)if(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState,b))return NO;
     for(int k=0;k<128;k++)if(k!=57&&CGEventSourceKeyState(kCGEventSourceStateHIDSystemState,k))return NO;
     CGEventMask mask=CGEventMaskBit(kCGEventKeyDown)|CGEventMaskBit(kCGEventKeyUp)|CGEventMaskBit(kCGEventFlagsChanged)|
@@ -119,8 +130,8 @@ static BOOL takeControl(int ratio){
     sendSwap=!peerMac&&swapCtrlWin;
     cursorHidden=CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
     sending=YES;
-    showDirection();
     macForward(1,ratio,0);
+    dispatch_async(dispatch_get_main_queue(),^{showDirection();});
     return YES;
 }
 static CGEventRef onMotion(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void *ctx){
@@ -159,13 +170,14 @@ int connectScreen(int id,int peer,const char *name){
 }
 void disconnectScreen(int id){
     if(session!=id)return;
-    returnHome(32768);
+    returnHome(32768,4);
     if(remote)resetRemote();
     linked=NO;armed=0;
     discardTap(&boundaryTap);discardTap(&sendTap);
     statusItem.button.title=@"";
     statusItem.button.toolTip=@"TwinFlow";
-    layoutChoice.enabled=NO;
+    closeLayoutSheet(NO);
+    layoutChoice.enabled=arrangeButton.enabled=NO;
     findPeer.enabled=bondState()==0;
     if(sharing)info.stringValue=@"等待对方重新连接…";
 }

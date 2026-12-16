@@ -55,6 +55,7 @@ func colors(dark bool) appearance {
 }
 
 type panelState struct {
+	Plan                                                                 arrangement
 	Side                                                                 edgeSide
 	Peer                                                                 platform
 	MyIP                                                                 string
@@ -128,6 +129,9 @@ func (c *scene) text(x, y, w, h int, t string, size, weight int, col uint32, cen
 func (c *scene) action(id, x, y, w, h int, title string, enabled bool) {
 	c.Buttons = append(c.Buttons, action{area{x, y, w, h}, id, title, enabled})
 }
+
+var panelDiagram = tile{37, 84, 248, 137}
+
 func layout(v panelState, dpi int) *scene {
 	p := colors(v.Dark)
 	c := newScene(panelWidth, panelHeight, dpi, p.bg)
@@ -162,49 +166,52 @@ func layout(v panelState, dpi int) *scene {
 	c.surface(25, 71, 550, 163, 9, func(u, v float64) uint32 {
 		return mix(p.card, p.soft, (1-v)*(.25+.65*math.Abs(u*2-1)))
 	})
-	direction := v.Side
-	if !direction.valid() {
-		direction = leftEdge
+	plan := v.Plan
+	editable := v.Connected && !v.Receiving && plan.ready()
+	if !plan.ready() {
+		screen := display{1920, 1080, 96, 1000, 0}
+		plan = arrangement{screen, screen, v.Side, 0}
+		if !plan.side.valid() {
+			plan.side = leftEdge
+		}
 	}
-	display := func(x, y float64, peer bool) {
+	g := plan.diagram(panelDiagram)
+	screenTile := func(r tile, peer bool) {
 		bg, fg, title := p.button, p.buttonText, "本机"
 		if peer {
 			bg, fg, title = p.soft, p.accent, "对方"
-			if v.Peer.valid() && v.Trusted && v.Peer == macOS {
-				title = v.Peer.label()
-			}
 		}
-		c.box(x-43, y-24, 86, 48, 5, p.edge)
-		c.box(x-42, y-23, 84, 46, 4, bg)
-		c.text(int(x)-40, int(y)-12, 80, 24, title, 14, 600, fg, true)
-	}
-	dx, dy := []int{0, -60, 60, 0, 0}[direction], []int{0, 0, 0, -34, 34}[direction]
-	display(float64(162-dx), float64(152-dy), false)
-	display(float64(162+dx), float64(152+dy), true)
-	if dy == 0 {
-		c.line(152, 152, 172, 152, 2, p.accent)
-		for _, x := range []float64{-1, 1} {
-			for _, y := range []float64{-1, 1} {
-				c.line(162+10*x, 152, 162+6*x, 152+4*y, 2, p.accent)
-			}
+		c.box(r.x, r.y, r.w, r.h, 5, p.edge)
+		if r.w > 2 && r.h > 2 {
+			c.box(r.x+1, r.y+1, r.w-2, r.h-2, 4, bg)
 		}
-	} else {
-		c.line(162, 146, 162, 158, 1.5, p.accent)
-		for _, x := range []float64{-1, 1} {
-			for _, y := range []float64{-1, 1} {
-				c.line(162, 152+6*y, 162+3*x, 152+3*y, 1.5, p.accent)
-			}
+		if r.w >= 33 && r.h >= 19 {
+			c.text(int(r.x), int(r.y+r.h/2)-10, int(r.w), 20, title, 13, 600, fg, true)
 		}
 	}
-	c.text(302, 94, 260, 26, "对方屏幕相对本机的位置", 16, 600, p.ink, false)
+	screenTile(g.home, false)
+	screenTile(g.peer, true)
+	if v.Plan.ready() {
+		c.line(g.from.x, g.from.y, g.to.x, g.to.y, 4, p.green)
+	}
+	c.text(302, 89, 260, 26, "排列屏幕", 16, 600, p.ink, false)
 	for idx, title := range []string{"左", "右", "上", "下"} {
-		c.action(leftID+idx, 302+idx*65, 132, 57, 37, title, v.Connected && !v.Receiving)
+		c.action(leftID+idx, 302+idx*65, 126, 57, 35, title, v.Connected && !v.Receiving)
 	}
 	hintLayout := "连接后可调整，两端同步保存"
-	if v.Connected {
-		hintLayout = "从相邻边缘跨屏，两台电脑均可发起"
+	if editable {
+		hintLayout = "拖动任一屏幕，松开后自动保存"
+	} else if v.Receiving {
+		hintLayout = "控制结束后可调整"
+	} else if v.Connected {
+		hintLayout = "两端更新到 0.8 后可拖动排列"
 	}
-	c.text(303, 182, 268, 24, hintLayout, 12, 400, p.sub, false)
+	c.text(303, 168, 268, 21, hintLayout, 12, 400, p.sub, false)
+	tip := "按钮设置对方相对本机的方向"
+	if v.Plan.ready() {
+		tip = "绿线处可穿屏，点方向按钮可居中对齐"
+	}
+	c.text(303, 189, 268, 21, tip, 12, 400, p.sub, false)
 	subhead := "附近的电脑"
 	if v.Trusted {
 		subhead = "已配对的电脑"

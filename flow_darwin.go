@@ -35,7 +35,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "CGEvent check failed:", int(result))
 			os.Exit(1)
 		}
-		fmt.Println("CGEvent OK: constant pointer speed, click, drag, wheel direction, trackpad bypass, four edges, Mac key translation, Ctrl/Win swap, copy/paste, key repeat, release and disconnect. No events posted.")
+		fmt.Println("CGEvent OK: constant pointer speed, click, drag, wheel direction, trackpad bypass, four edges, pointer return, Mac key translation, Ctrl/Win swap, copy/paste, key repeat, release and disconnect. No events posted.")
 		return
 	}
 	C.runApp()
@@ -188,7 +188,21 @@ func (q quartz) post(op int, v uint64) error {
 	}
 	return nil
 }
-func (q quartz) enter(y uint16) error { return q.post(1, uint64(y)) }
+func (l landing) packed() uint64       { return uint64(l.ratio) | uint64(l.inset)<<16 }
+func (q quartz) enter(l landing) error { return q.post(1, l.packed()) }
+func (q quartz) moveTo(x, y int) error { return q.post(8, uint64(x)|uint64(y)<<16) }
+func (q quartz) display() display {
+	var w, h, g, mask C.int
+	C.localDisplay(&w, &h, &g, &mask)
+	return display{int(w), int(h), 96, int(g), byte(mask)}
+}
+
+//export refreshMacDisplay
+func refreshMacDisplay() {
+	if l := connected; l != nil && l.refreshDisplay() != nil {
+		l.cancel()
+	}
+}
 func (q quartz) edge(dx, dy int16) int {
 	motion := uint64(uint16(dx)) | uint64(uint16(dy))<<16
 	return int(C.deliver(C.int(q), 2, C.uint64_t(motion)))
@@ -202,7 +216,7 @@ func (q quartz) report(key bool, b []byte) error {
 	}
 	return q.post(3, le.Uint64(a[:]))
 }
-func (q quartz) home(ratio int)       { _ = q.post(5, uint64(ratio)) }
+func (q quartz) home(l landing)       { _ = q.post(5, l.packed()) }
 func (q quartz) placed(side edgeSide) { _ = q.post(6, uint64(side)) }
 func (q quartz) scrollPixels(v, h int16) error {
 	return q.post(7, uint64(uint16(v))|uint64(uint16(h))<<16)
@@ -210,7 +224,7 @@ func (q quartz) scrollPixels(v, h int16) error {
 
 var macState inputs
 
-// macMotion is only called at the main display boundary, before control moves.
+// macMotion sees physical motion on the home display before control moves.
 //
 //export macMotion
 func macMotion(x, y, dx, dy, w, h C.int, arm *C.int) C.int {
@@ -219,7 +233,7 @@ func macMotion(x, y, dx, dy, w, h C.int, arm *C.int) C.int {
 		return -1
 	}
 	armed := *arm != 0
-	pos, cross := d.side.crossing(&armed, int(x), int(y), int(dx), int(dy), int(w), int(h))
+	pos, cross := d.crossing(&armed, int(x), int(y), int(dx), int(dy), int(w), int(h))
 	*arm = 0
 	if armed {
 		*arm = 1
@@ -327,4 +341,74 @@ func clipWrite(k byte, b []byte) bool {
 		b = []byte(strings.Join(paths, "\x00"))
 	}
 	return C.clipWrite(C.int(k), unsafe.Pointer(&b[0]), C.int(len(b))) != 0
+}
+
+// All sheet interactions run on AppKit's thread. Only the final choice is
+// shared, so cancelling a drag never writes a partial arrangement.
+var sheet struct {
+	owner *peerLink
+	plan  arrangement
+	drag  *layoutDrag
+}
+
+//export canArrange
+func canArrange() C.int {
+	if connected != nil && connected.plan().ready() && !connected.sending && !connected.receiving {
+		return 1
+	}
+	return 0
+}
+
+//export layoutSheetEvent
+func layoutSheetEvent(op C.int, px, py C.double, out *C.double) C.int {
+	box := tile{16, 14, 448, 200}
+	x, y := float64(px), float64(py)
+	switch op {
+	case 1: // begin
+		if canArrange() == 0 {
+			return 0
+		}
+		sheet.owner, sheet.plan, sheet.drag = connected, connected.plan(), nil
+	case 2:
+		sheet.drag = beginDrag(sheet.plan, box, x, y)
+		if sheet.drag == nil {
+			return 0
+		}
+	case 3, 4:
+		if sheet.drag == nil {
+			return 0
+		}
+		sheet.plan = sheet.drag.moved(box, x, y)
+		if op == 4 {
+			sheet.drag = nil
+		}
+	case 5: // centre
+		sheet.plan.shift = 0
+		sheet.drag = nil
+	case 6, 7: // finish, cancel
+		apply := op == 6 && sheet.owner != nil && connected == sheet.owner && canArrange() != 0
+		a := sheet.plan
+		sheet.owner, sheet.drag = nil, nil
+		sheet.plan = arrangement{}
+		if apply {
+			chooseLayout(a.side, a.shift)
+		}
+		return 1
+	case 8: // offline preview
+		sheet.plan = arrangement{display{1920, 1080, 96, 1000, 0}, display{2560, 1440, 144, 1000, 0}, rightEdge, 260}
+	}
+	if !sheet.plan.ready() {
+		return 0
+	}
+	if out != nil {
+		a := sheet.plan
+		g := a.diagram(box)
+		v := unsafe.Slice(out, 16)
+		for i, f := range [...]float64{g.home.x, g.home.y, g.home.w, g.home.h, g.peer.x, g.peer.y, g.peer.w, g.peer.h,
+			g.from.x, g.from.y, g.to.x, g.to.y, float64(a.here.logical(a.here.w)), float64(a.here.logical(a.here.h)),
+			float64(a.there.logical(a.there.w)), float64(a.there.logical(a.there.h))} {
+			v[i] = C.double(f)
+		}
+	}
+	return 1
 }

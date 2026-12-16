@@ -12,9 +12,11 @@ static BOOL sharing,local,remote,sending,linked,peerMac;
 static int side=2,armed;
 static NSString *peerName;
 static NSPopUpButton *layoutChoice;
-static NSButton *findPeer;
+static NSButton *findPeer,*arrangeButton;
+static NSPanel *layoutSheet;
+static void closeLayoutSheet(BOOL apply);
 static NSStatusItem *statusItem;
-static void returnHome(int ratio);
+static void returnHome(int ratio,int inset);
 static void showDirection(void);
 
 void enqueueUI(void){dispatch_async(dispatch_get_main_queue(),^{macDispatch();});}
@@ -226,6 +228,13 @@ static void tick(void){
                  scrollStep(&axes[i][1],0,t,pixels,smooth));
 }
 static CGRect screen(void){return testing?CGRectMake(0,0,1920,1080):CGDisplayBounds(CGMainDisplayID());}
+void localDisplay(int *w,int *h,int *gain,int *mask){
+    CGRect r=screen();
+    *w=(int)r.size.width;*h=(int)r.size.height;
+    *gain=(int)lround(fmin(3,fmax(.1,speed))*1000);
+    *mask=0;
+    for(int b=2;b<5;b++)if(mapping[b]==3)*mask|=1<<b;
+}
 static void pointer(CGEventType type,int b,double x,double y){
     CGEventRef e=CGEventCreateMouseEvent(NULL,type,pos,b);
     if(!e)return;
@@ -238,12 +247,14 @@ static void pointer(CGEventType type,int b,double x,double y){
 static CGPoint borderPoint(int ratio,int inset){
     CGRect r=screen();
     double w=r.size.width-1,h=r.size.height-1,p=ratio/65535.;
+    inset=MAX(0,MIN(inset,(int)(side<=2?w:h)));
     if(side<=2)return CGPointMake(r.origin.x+(side==1?inset:w-inset),r.origin.y+h*p);
     return CGPointMake(r.origin.x+w*p,r.origin.y+(side==3?inset:h-inset));
 }
-static void enterScreen(uint16_t y){
+static void enterScreen(uint16_t y,int inset){
+    if(!testing)closeLayoutSheet(NO);
     remote=YES;armed=0;
-    pos=borderPoint(y,3);
+    pos=borderPoint(y,inset);
     pointer(kCGEventMouseMoved,0,0,0);
     if(!testing)showDirection();
 }
@@ -263,19 +274,20 @@ static int exitHeight(int dx,int dy){
     if(!CGPointEqualToPoint(pos,old))pointer(kCGEventMouseMoved,0,pos.x-old.x,pos.y-old.y);
     return (int)lround(along*65535/last);
 }
+static int passed;
+static void moveRemote(double x,double y){
+    CGRect r=screen();
+    CGPoint old=pos;
+    pos.x=fmin(CGRectGetMaxX(r)-1,fmax(r.origin.x,x));
+    pos.y=fmin(CGRectGetMaxY(r)-1,fmax(r.origin.y,y));
+    int button=passed?__builtin_ctz(passed):0;
+    CGEventType type=!passed?kCGEventMouseMoved:button==0?kCGEventLeftMouseDragged:button==1?kCGEventRightMouseDragged:kCGEventOtherMouseDragged;
+    pointer(type,button,pos.x-old.x,pos.y-old.y);
+}
 static void mouse(const uint8_t *b,bool cancel){
-    static int passed;
     int dx=(int16_t)(b[1]|b[2]<<8),dy=(int16_t)(b[3]|b[4]<<8);
     double t=now();
-    if((dx||dy)&&!drag(1,dx,dy)){
-        CGRect r=screen();
-        CGPoint old=pos;
-        pos.x=fmin(CGRectGetMaxX(r)-1,fmax(r.origin.x,pos.x+dx*speed));
-        pos.y=fmin(CGRectGetMaxY(r)-1,fmax(r.origin.y,pos.y+dy*speed));
-        int button=passed?__builtin_ctz(passed):0;
-        CGEventType type=!passed?kCGEventMouseMoved:button==0?kCGEventLeftMouseDragged:button==1?kCGEventRightMouseDragged:kCGEventOtherMouseDragged;
-        pointer(type,button,pos.x-old.x,pos.y-old.y);
-    }
+    if((dx||dy)&&!drag(1,dx,dy))moveRemote(pos.x+dx*speed,pos.y+dy*speed);
     for(int i=0;i<5;i++){
         int bit=1<<i;
         if(!((buttons^b[0])&bit))continue;
@@ -298,6 +310,7 @@ static void resetRemote(void){
     memset(axes[1],0,sizeof axes[1]);remote=NO;
 }
 #import "macos/flow_source.h"
+#import "macos/flow_layout.h"
 
 int testInput(void){
     @autoreleasepool{
@@ -381,7 +394,7 @@ int testInput(void){
 
         eventCount=0;
         for(int y=0;y<=65535;y+=4369){
-            enterScreen(y);
+            enterScreen(y,3);
             if(exitHeight(2,0)!=-1||exitHeight(8,0)!=y)return 15;
         }
         eventCount=0;
@@ -454,7 +467,7 @@ int testInput(void){
         if(exitHeight(4,0)!=-1||exitHeight(5,0)<0)return 24;
         speed=1;
         for(side=1;side<=4;side++){
-            enterScreen(38543);
+            enterScreen(38543,3);
             int dx=side==1?-7:side==2?7:0;
             int dy=side==3?-7:side==4?7:0;
             if(exitHeight(dx,dy)!=38543)return 29;
@@ -464,6 +477,16 @@ int testInput(void){
         peerMac=YES;keyboard(ctrlC);
         if(mods!=1)return 31;
         resetRemote();
+        side=2;eventCount=0;
+        CGPoint target=borderPoint(38543,8);
+        placeHome(target);
+        if(eventCount!=1||recorded[0].type!=kCGEventMouseMoved||
+           !CGPointEqualToPoint(recorded[0].position,target)||target.x!=1911)return 32;
+        enterScreen(38543,12);
+        moveRemote(1881,467);
+        if(eventCount!=3||recorded[1].position.x!=1907||recorded[2].dx!=-26||
+           recorded[2].position.y!=467)return 33;
+        resetRemote();
         return 0;
     }
 }
@@ -472,12 +495,17 @@ int deliver(int id,int op,uint64_t data){
     if(!sharing||session!=id||!linked)return -1;
     switch(op){
     case 0:resetRemote();armed=0;showDirection();break;
-    case 1:enterScreen((uint16_t)data);break;
+    case 1:enterScreen((uint16_t)data,(uint16_t)(data>>16));break;
     case 2:return exitHeight((int16_t)data,(int16_t)(data>>16));
     case 3:mouse((const uint8_t*)&data,false);break;
     case 4:keyboard((const uint8_t*)&data);break;
-    case 5:returnHome((int)data);break;
-    case 6:side=(int)data;armed=0;[layoutChoice selectItemAtIndex:side-1];showDirection();break;
+    case 5:returnHome((uint16_t)data,(uint16_t)(data>>16));break;
+    case 8:{
+        CGRect r=screen();
+        moveRemote(r.origin.x+(uint16_t)data,r.origin.y+(uint16_t)(data>>16));
+        break;
+    }
+    case 6:closeLayoutSheet(NO);side=(int)data;armed=0;[layoutChoice selectItemAtIndex:side-1];showDirection();break;
     case 7:scroll(1,(int16_t)data,(int16_t)(data>>16));break;
     }
     return 0;
@@ -750,6 +778,7 @@ static NSString *flowOptionKey(int i){
         invert=value;break;
     default:mapping[i-4]=(int)value;
     }
+    if(linked&&(i==0||i>=6))refreshMacDisplay();
     if(i<3)values[i].stringValue=[NSString stringWithFormat:@[@"%.2f ×",@"%.0f px",@"%.0f%%"][i],value];
 }
 - (void)setup:(NSControl*)control index:(int)i initial:(double)v {
@@ -800,6 +829,13 @@ static NSString *flowOptionKey(int i){
     sender.state=NSControlStateValueOff;
     flipClip();
 }
+- (void)arrangeScreens:(id)sender {
+    if(layoutSheet||!layoutSheetEvent(1,0,0,NULL))return;
+    layoutSheet=makeLayoutSheet(self);
+    [window beginSheet:layoutSheet completionHandler:nil];
+}
+- (void)applyArrangement:(id)sender {closeLayoutSheet(YES);}
+- (void)cancelArrangement:(id)sender {closeLayoutSheet(NO);}
 - (void)chooseSide:(NSPopUpButton*)sender {
     if(!linked)return;
     int choice=(int)sender.indexOfSelectedItem+1;
@@ -853,6 +889,7 @@ static NSString *flowOptionKey(int i){
         resumeSharing=NO;if(!sharing&&CGPreflightPostEventAccess())[self start:nil];
     }
 }
+- (void)screenChanged:(NSNotification*)note {if(linked)refreshMacDisplay();}
 - (void)checkForUpdate:(id)sender {requestUpdate(1);}
 - (void)applicationWillTerminate:(NSNotification*)n {
     stopShare();disconnectScreen(session);sharing=NO;++session;enableLocal(NO);
@@ -878,11 +915,14 @@ static NSString *flowOptionKey(int i){
     window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,560,650) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
     window.title=@"TwinFlow";window.releasedWhenClosed=NO;view=window.contentView;
     [self label:@"跨屏键鼠" x:24 y:605 size:18];
+    arrangeButton=[self button:@"排列屏幕…" x:135 y:599 action:@selector(arrangeScreens:) check:NO];
+    arrangeButton.enabled=NO;
+    arrangeButton.toolTip=@"两端升级到 0.8 后，拖动屏幕设置相邻边缘。";
     [self label:@"对方屏幕在本机" x:296 y:606 size:13];
     layoutChoice=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(403,601,137,29) pullsDown:NO];
     [layoutChoice addItemsWithTitles:@[@"←  左侧",@"→  右侧",@"↑  上方",@"↓  下方"]];
     [layoutChoice selectItemAtIndex:1];layoutChoice.enabled=NO;
-    layoutChoice.toolTip=@"连接后可切换方向，两台电脑自动同步保存。";
+    layoutChoice.toolTip=@"选择方向并居中对齐，两台电脑自动同步保存。";
     layoutChoice.target=self;layoutChoice.action=@selector(chooseSide:);[view addSubview:layoutChoice];
     pairHint=[self label:@"两端打开共享，在任一端选择对方，然后核对数字。" x:24 y:572 size:13];
     start=[self button:@"开始共享" x:18 y:531 action:@selector(start:) check:NO];
@@ -902,7 +942,7 @@ static NSString *flowOptionKey(int i){
     [self label:@"本地鼠标" x:24 y:441 size:17];
     toggle=[self button:@"开启本地增强" x:415 y:437 action:@selector(toggle:) check:NO];
     localInfo=[self label:@"增强滚轮、中键和侧键，记住上次开关状态" x:24 y:415 size:12];
-    [self label:@"本地指针和触控板沿用系统设置。下方指针速度只影响 对方传来的移动。" x:24 y:386 size:12];
+    [self label:@"本地指针和触控板沿用系统设置。下方指针速度只影响对方传来的移动。" x:24 y:386 size:12];
     [self line:370];
     [self label:@"鼠标手感" x:24 y:332 size:17];
     NSButton *rev=[self button:@"反转滚动方向" x:414 y:333 action:NULL check:YES];
@@ -944,6 +984,11 @@ static NSString *flowOptionKey(int i){
             pairingUI(@"8725 1694   ·   Windows 11",0);
             start.title=@"停止共享";clip.enabled=NO;
         }
+        if([NSProcessInfo.processInfo.arguments containsObject:@"--layout-view"]){
+            layoutSheetEvent(8,0,0,NULL);
+            layoutSheet=makeLayoutSheet(self);
+            view=layoutSheet.contentView;
+        }
         view.wantsLayer=YES;
         view.layer.backgroundColor=NSColor.windowBackgroundColor.CGColor;
         [view layoutSubtreeIfNeeded];
@@ -959,6 +1004,7 @@ static NSString *flowOptionKey(int i){
         NSData *data=[opaque representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
         exit(data.length&&fwrite(data.bytes,1,data.length,stdout)==data.length?0:1);
     }
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
     for(NSString *event in @[NSWorkspaceWillSleepNotification,NSWorkspaceDidWakeNotification,NSWorkspaceSessionDidResignActiveNotification,NSWorkspaceSessionDidBecomeActiveNotification])
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(sessionState:) name:event object:nil];
     for(NSString *event in @[@"com.apple.screenIsLocked",@"com.apple.screenIsUnlocked"])

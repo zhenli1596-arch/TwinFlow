@@ -17,3 +17,4 @@ void sharingEnded(int id,const char *msg);
 int connectScreen(int id,int peer,const char *name);
 void disconnectScreen(int id);
 void nearbyMenu(int id,const char *list);
+void localDisplay(int *w,int *h,int *gain,int *mask);

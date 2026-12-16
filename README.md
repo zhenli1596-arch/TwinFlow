@@ -1,4 +1,4 @@
-# TwinFlow 0.7.0 免驱测试版
+# TwinFlow 0.8.0 免驱测试版
 
 [使用说明](macos/TwinFlow-测试说明.txt) · [构建与离线测试](#构建与离线测试)
 
@@ -6,7 +6,7 @@
 
 [GitHub Releases](https://github.com/zhenli1596-arch/TwinFlow/releases/latest) 提供已发布的版本。请确认两端版本支持双向控制。Mac 使用 mac.zip 中的 TwinFlow.app，Windows 解压 TwinFlow-Windows.zip 后运行 TwinFlow.exe。请放在当前用户可写的位置。Mac 使用本地临时签名，Windows 程序未签名。
 
-- 旧版首次升级时，先从 Mac 菜单栏和 Windows 托盘退出旧版，再分别打开 0.7.0。两端均需升级。原有配对与剪贴板选择保留，开启双向控制需双方重新核对一次数字。
+- 安装后在两端重新打开应用。两端均升级到 0.8.0 后可拖动屏幕排列，鼠标返回时由本机直接接手。与 0.7.0 连接时仍可使用整条边按比例跨屏。保留已有配对与剪贴板选择。从 0.6 系列首次启用双向控制，需要双方重新核对一次数字。
 - 打开应用后约 8 秒自动查询 GitHub，也可从 Mac 菜单栏或 Windows 托盘右键菜单点「检查更新」。无需 GitHub 账号。连接 GitHub 会产生通常的网络请求，包括来源 IP 和客户端版本。键鼠、剪贴板、设备名与配对记录不随请求发送。离线仍可使用局域网功能。
 - 仅在确认后下载当前平台的新版。程序先验证 Ed25519 签名和 SHA-256 摘要，再在原位置安装。安装后从原位置重新打开应用。只读目录、系统权限或文件占用可能阻止替换，此时可手动更新。
 - 本地执行 `sh macos/package-flow.sh` 固定生成 `dist/TwinFlow/TwinFlow.app`、`TwinFlow-Windows.zip` 和使用说明。版本记录见 Git。自行构建的副本默认也查询本项目的发布页。
@@ -22,7 +22,7 @@
 一对电脑各用一块主屏。支持两台 Apple Silicon Mac、两台 Windows 11 x64 或一台 Mac 和一台 Windows。使用原生事件接口，无需安装驱动。Windows 使用 Raw Input 检测越界，SendInput 接收操作。Mac 使用 CGEvent 事件拦截和投递。键盘转发仅在已连接并主动跨屏时启用。
 
 1. 首次配对时在 Windows 运行程序，在 Mac 点「开始共享」。只需一端发起。Windows 选择附近的电脑并点「配对」，Mac 使用「选择设备…」。也可输入对方的局域网 IPv4。确认是自己的设备且两端 8 位数字一致后，分别点「数字一致」。以后可自动重连。每端只保存一台设备，更换前在双方取消配对。
-2. 连接后在任意一端选择对方在本机的左、右、上或下。另一端会同步保存相反方向。不同系统默认 Mac 在左，同系统默认首次接受配对的一方在左。TCP 连接角色随配对记录保存，双方都可以发起跨屏。
+2. 连接后在 Mac 点「排列屏幕…」或在 Windows 直接拖动窗口中的任意一块屏幕。两屏会沿最近的边吸附，绿线标出可穿过的部分。Mac 点「完成」或 Windows 松开鼠标，另一端同步保存。也可选择左、右、上、下把对方屏幕居中对齐。不同系统默认 Mac 在左，同系统默认首次接受配对的一方在左。TCP 连接角色随配对记录保存，双方都可以发起跨屏。
 3. 松开按键和鼠标按钮，向相邻边缘移出主屏。移回或在发起控制的键盘按 F12 即可归还。Mac 上可能需要 Fn + F12。两端同时越界时由首次接受配对的一端优先。锁屏、休眠或断开时结束控制。Windows 发送期间切换本机前台窗口也会归还控制。
 4. Windows 最小化或点「×」收至托盘，Mac 关闭窗口后留在菜单栏。手动断开或停止共享可暂停连接。完全退出后停止监听及同步。无开机启动项。
 
@@ -38,7 +38,7 @@
 
 ## 键鼠与连接
 
-- 左右跨屏保持相对高度，上下跨屏保持相对宽度。斜向返回使用移动轨迹和边缘的交点。F12 返回本机对应边缘的中部。
+- 排列依据系统缩放后的主屏桌面尺寸。只有接壤的边缘可以穿过，错开部分会挡住指针。斜向穿屏按轨迹与边缘的交点计算，保留越界余量。接鼠标的一端跟踪指针位置并直接处理返回，可立即反向穿屏。F12 仍会返回本机对应边缘的中部。
 - 同系统键位保持原样。跨系统默认 Windows Ctrl 对应 Mac Command，Windows Win 对应 Mac Control。可以在 Mac「按键与手势」里关闭互换。系统保留快捷键和媒体键可能由本机处理。
 - 字母、数字、退格和方向键按接收端设置重复。发送端约每 50 毫秒确认普通键的按住状态，接收端超过 150 毫秒未收到确认就暂停连发。松键、返回、停止共享或断开会清除连发状态。
 
@@ -49,9 +49,9 @@ Mac 上单独开启本地增强即可用滚轮平滑、惯性、反转、按键�
 - Windows 新窗口采用 Win32 自绘、系统字体及原生按钮与输入框。Win11 风格，跟随系统应用主题，支持浅色与深色。预览用相同绘图布局及 Mac 代绘文字。
 - 仅在可信私人 IPv4 子网使用。UDP 49382 用于发现，未配对时接收方会响应设备名。配对后发现请求与响应包含随机数和 HMAC。TCP 49381 用于比较数字和后续的双向认证键鼠连接。
 - 首次配对的临时 TLS 连接只用来核对设备，未预置信任。双方先交换随机数和名称的哈希承诺，再交换原文，将握手、随机数和设备名绑定到核对数字及新配对密钥。双方确认后另建 TLS 1.3 连接，采用双向控制协议和独立剪贴板通道。
-- 配对记录含对端名称、地址、密钥、连接角色、屏幕方向和剪贴板选择。Mac 写入当前用户的 ~/Library/Application Support/TwinFlow/pair-v3.dat，文件权限 0600。Windows 在 %APPDATA% 下的 TwinFlow 目录使用 [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 保护记录。取消配对会删除本机记录。
+- 配对记录含对端名称、地址、密钥、连接角色、屏幕方向、相对偏移和剪贴板选择。Mac 写入当前用户的 ~/Library/Application Support/TwinFlow/pair-v3.dat，文件权限 0600。Windows 在 %APPDATA% 下的 TwinFlow 目录使用 [Windows DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 保护记录。取消配对会删除本机记录。
 
-只支持主屏，不支持锁屏、安全桌面、跨屏拖拽或控制高权限窗口。新版本四种组合均待真实双机验证。已验证构建、两端协议回环、同意与撤销、文本和文件双向传输模拟、截图格式转换、Mac 独立测试剪贴板的文件地址与文字读写。Windows 文件资源管理器和 Mac 访达的实际跨机粘贴待验证。请先退出其他共享或鼠标增强工具。
+只支持主屏，不支持锁屏、安全桌面、跨屏拖拽或控制高权限窗口。新版本四种组合均待真实双机验证。已验证构建、协议模拟、同意与撤销、文本和文件双向传输模拟、截图格式转换、Mac 独立测试剪贴板的文件地址与文字读写。Windows 文件资源管理器和 Mac 访达的实际跨机粘贴待验证。请先退出其他共享或鼠标增强工具。
 
 ## 构建与离线测试
 
@@ -67,6 +67,7 @@ go vet -tags flow ./...
 GOOS=windows GOARCH=amd64 go vet -tags flow ./...
 clang -std=c11 -Wall -Werror macos/test_motion.c -o /tmp/twinflow-test && /tmp/twinflow-test
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --preview > /tmp/twinflow-preview.png
+./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --preview --layout-view > /tmp/twinflow-layout.png
 ```
 
 如需离线检查 Windows 布局，在 Mac 运行以下命令。输出使用示例设备，不访问真实键鼠。

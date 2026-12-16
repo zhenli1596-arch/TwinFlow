@@ -41,6 +41,7 @@ func roleFor(server bool) networkRole {
 type bond struct {
 	Role    networkRole `json:",omitempty"`
 	Side    edgeSide    `json:",omitempty"`
+	Shift   int         `json:",omitempty"`
 	Name    string
 	Address string
 	Key     []byte

@@ -13,7 +13,8 @@ import (
 )
 
 const (
-	wmUI = 0x8010
+	wmUI           = 0x8010
+	wmRefreshPanel = 0x8011
 )
 
 type controls struct {
@@ -23,6 +24,7 @@ type controls struct {
 	buttons                                 map[int]uintptr
 	dpi                                     int
 	panel                                   *scene
+	drag                                    *layoutDrag
 	devices                                 []nearby
 	selectedIP                              string
 	rec                                     bond
@@ -50,7 +52,10 @@ func readText(h uintptr) string {
 func init() {
 	route = &remoteRoute{start: startRoute, stop: stopRoute, valid: validRoute, paint: paintRoute,
 		side:    func() edgeSide { return ui.Side },
-		blocked: func() bool { return connected == nil || connected.receiving },
+		blocked: func() bool { return connected == nil || connected.receiving || ui.drag != nil },
+		cross: func(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
+			return connected.crossing(armed, x, y, dx, dy, w, h)
+		},
 		send: func(p frame) {
 			if connected != nil {
 				connected.local(p)
@@ -231,6 +236,8 @@ func watchWindows(addr string) {
 			armed = false
 			devices := [2]device{{1, 2, 1, 0}, {1, 6, 1, 0}}
 			win("RegisterRawInputDevices", uintptr(unsafe.Pointer(&devices)), 2, unsafe.Sizeof(devices[0]))
+			endDrag(false)
+			ui.Plan = arrangement{}
 			ui.Connected = false
 			ui.Receiving = false
 			ui.Clip = clipUnavailable
@@ -365,6 +372,47 @@ func sessionChanged() {
 	}
 }
 
+func dragPoint(l uintptr) (float64, float64) {
+	k := 96. / float64(ui.dpi)
+	return float64(int16(l)) * k, float64(int16(l>>16)) * k
+}
+func updateDrag(l uintptr) {
+	if ui.drag == nil {
+		return
+	}
+	x, y := dragPoint(l)
+	plan := ui.drag.moved(panelDiagram, x, y)
+	if plan != ui.Plan {
+		ui.Plan, ui.Side = plan, plan.side
+		ui.panel = layout(ui.panelState, ui.dpi)
+		invalid(ui.window)
+		for i := leftID; i <= bottomID; i++ {
+			invalid(ui.buttons[i])
+		}
+	}
+}
+func endDrag(apply bool) {
+	if ui.drag == nil {
+		return
+	}
+	proposal := ui.Plan
+	ui.drag = nil
+	if win("GetCapture") == ui.window {
+		win("ReleaseCapture")
+	}
+	if connected != nil {
+		ui.Plan = connected.plan()
+		ui.Side = ui.Plan.side
+		if apply && proposal.ready() && proposal != ui.Plan {
+			chooseLayout(proposal.side, proposal.shift)
+		}
+	}
+	redraw()
+}
+
+func queuePanelRefresh() {
+	win("PostMessageW", ui.window, wmRefreshPanel, 0, 0)
+}
 func panelProc(h, id, w, l uintptr) uintptr {
 	if taskbarCreated != 0 && id == taskbarCreated {
 		tray.added = false
@@ -372,6 +420,38 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		return 0
 	}
 	switch id {
+	case 0x201: // WM_LBUTTONDOWN
+		if ui.Connected && !active && !ui.Receiving && ui.drag == nil {
+			x, y := dragPoint(l)
+			if ui.drag = beginDrag(ui.Plan, panelDiagram, x, y); ui.drag != nil {
+				win("SetCapture", h)
+				if win("GetCapture") != h {
+					ui.drag = nil
+				}
+				return 0
+			}
+		}
+	case 0x200: // WM_MOUSEMOVE
+		if ui.drag != nil {
+			updateDrag(l)
+			return 0
+		}
+	case 0x202: // WM_LBUTTONUP
+		if ui.drag != nil {
+			updateDrag(l)
+			endDrag(true)
+			return 0
+		}
+	case 0x215, 0x1f: // WM_CAPTURECHANGED, WM_CANCELMODE
+		endDrag(false)
+	case 0x100:
+		if w == 0x1b && ui.drag != nil {
+			endDrag(false)
+			return 0
+		}
+	case wmRefreshPanel:
+		redraw()
+		return 0
 	case wmTray:
 		trayEvent(w, l)
 		return 0
@@ -480,6 +560,16 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		gdi("SetBkColor", w, colorRef(p.card))
 		return ui.brush
 	case 0x20:
+		if w == h && l&0xffff == 1 && ui.Connected && !ui.Receiving && ui.Plan.ready() {
+			var pt point
+			win("GetCursorPos", uintptr(unsafe.Pointer(&pt)))
+			win("ScreenToClient", h, uintptr(unsafe.Pointer(&pt)))
+			scale := 96. / float64(ui.dpi)
+			if ui.drag != nil || beginDrag(ui.Plan, panelDiagram, float64(pt.x)*scale, float64(pt.y)*scale) != nil {
+				win("SetCursor", win("LoadCursorW", 0, 32646))
+				return 1
+			}
+		}
 		if ui.hover != w {
 			prev := ui.hover
 			ui.hover = w

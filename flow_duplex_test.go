@@ -12,10 +12,16 @@ import (
 type testScreen struct {
 	mock
 	back, up int
+	landing  landing
+	x, py    int
+	monitor  display
 	side     edgeSide
 }
 
-func (s *testScreen) home(r int)                    { s.back = r }
+func (s *testScreen) home(l landing)                { s.back = l.ratio; s.landing = l }
+func (s *testScreen) enter(l landing) error         { s.landing = l; return s.mock.enter(uint16(l.ratio)) }
+func (s *testScreen) moveTo(x, y int) error         { s.x, s.py = x, y; return nil }
+func (s *testScreen) display() display              { return s.monitor }
 func (s *testScreen) reset() error                  { s.up++; return nil }
 func (s *testScreen) placed(side edgeSide)          { s.side = side }
 func (s *testScreen) scrollPixels(v, h int16) error { return nil }
@@ -26,22 +32,23 @@ func TestDuplex(t *testing.T) {
 			s, c := pair(t, false)
 			ctx := context.Background()
 			type result struct {
-				b   bond
-				p   platform
-				err error
+				enabled bool
+				b       bond
+				p       platform
+				err     error
 			}
 			resultCh := make(chan result, 1)
 			go func() {
-				b, p, err := negotiatePeer(ctx, connectionResult{c: s.(*tls.Conn), rec: bond{Role: listenRole}}, true, local, 0, nil)
-				resultCh <- result{b, p, err}
+				b, p, enabled, err := negotiatePeer(ctx, connectionResult{c: s.(*tls.Conn), rec: bond{Role: listenRole, Shift: 183}}, true, local, 0, nil)
+				resultCh <- result{enabled, b, p, err}
 			}()
 			hello, err := read(c)
 			if err != nil {
 				t.Fatal(err)
 			}
-			b, p, err := negotiatePeer(ctx, connectionResult{c: c.(*tls.Conn), hello: hello, rec: bond{Role: dialRole}}, false, peer, 0, nil)
+			b, p, enabled, err := negotiatePeer(ctx, connectionResult{c: c.(*tls.Conn), hello: hello, rec: bond{Role: dialRole}}, false, peer, 0, nil)
 			a := <-resultCh
-			if a.err != nil || err != nil || a.p != peer || p != local || a.b.Side.opposite() != b.Side {
+			if !a.enabled || !enabled || b.Shift != -183 || a.err != nil || err != nil || a.p != peer || p != local || a.b.Side.opposite() != b.Side {
 				t.Fatal(a.err, err, a.p, p)
 			}
 			var screens [2]testScreen
@@ -52,7 +59,7 @@ func TestDuplex(t *testing.T) {
 				saved[i] = initialSide([]platform{local, peer}[i], []platform{peer, local}[i], i == 0)
 				nodes[i] = duplex{server: i == 0, side: saved[i], screen: &screens[i],
 					emit: func(f frame) { packets[1-i] = append(packets[1-i], f) },
-					save: func(s edgeSide) error { saved[i] = s; return nil }}
+					save: func(s edgeSide, _ int) error { saved[i] = s; return nil }}
 			}
 			flush := func() {
 				for len(packets[0])+len(packets[1]) > 0 {
@@ -67,7 +74,7 @@ func TestDuplex(t *testing.T) {
 				}
 			}
 			for dir := leftEdge; dir <= bottomEdge; dir++ {
-				if err := nodes[1].change(dir); err != nil {
+				if err := nodes[1].change(dir, 0); err != nil {
 					t.Fatal(err)
 				}
 				flush()
@@ -145,5 +152,22 @@ func TestPCInput(t *testing.T) {
 	m.update(make([]byte, 7))
 	if len(flags) != 13 || flags[0] != 0x8001 || flags[6] != 0x800 || flags[12] != 0x100 || m.buttons != 0 || m.x != 5 || m.y != 3 {
 		t.Fatal(flags)
+	}
+}
+
+func TestOlderPeer(t *testing.T) {
+	s, c := pair(t, false)
+	old := frame{ready, 0, 0, 0, 4, byte(windowsOS), byte(leftEdge), byte(dialRole)}
+	done := make(chan error, 1)
+	go func() {
+		if _, err := read(c); err != nil {
+			done <- err
+			return
+		}
+		done <- send(c, old)
+	}()
+	b, _, enabled, err := negotiatePeer(context.Background(), connectionResult{c: s.(*tls.Conn), rec: bond{Role: listenRole, Side: rightEdge}}, true, macOS, 0, nil)
+	if err != nil || <-done != nil || enabled || b.Side != rightEdge {
+		t.Fatal("0.7.0 compatibility", err, enabled)
 	}
 }

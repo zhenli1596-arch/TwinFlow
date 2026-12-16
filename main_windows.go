@@ -63,6 +63,7 @@ type remoteRoute struct {
 	paint   func()
 	side    func() edgeSide
 	blocked func() bool
+	cross   func(*bool, int, int, int, int, int, int) (int, bool)
 	send    func(frame)
 }
 
@@ -118,7 +119,8 @@ func confine(x, y int32) bool {
 	box := rect{x, y, x + 1, y + 1}
 	return win("ClipCursor", uintptr(unsafe.Pointer(&box))) != 0
 }
-func restore(y int) {
+func restore(y int) { restoreAt(y, 4) }
+func restoreAt(y, inset int) {
 	if !active {
 		return
 	}
@@ -131,7 +133,7 @@ func restore(y int) {
 	}
 	w, h := monitorSize()
 	side := neighbour()
-	x, row := side.point(edgeRow(y, side.span(w, h)), 4, w, h)
+	x, row := side.point(edgeRow(y, side.span(w, h)), inset, w, h)
 	// Move the confinement rectangle to the return point before releasing it.
 	// Never unhide the cursor in the old parking spot during a focus change.
 	if route != nil || (previous != 0 && win("GetForegroundWindow") == hwnd) {
@@ -238,7 +240,11 @@ func raw(handle uintptr) {
 		var pt point
 		if win("GetCursorPos", uintptr(unsafe.Pointer(&pt))) != 0 {
 			w, h := monitorSize()
-			if along, ok := neighbour().crossing(&armed, int(pt.x), int(pt.y), x, y, w, h); ok {
+			cross := neighbour().crossing
+			if route != nil {
+				cross = route.cross
+			}
+			if along, ok := cross(&armed, int(pt.x), int(pt.y), x, y, w, h); ok {
 				take(int32(along))
 			}
 		}

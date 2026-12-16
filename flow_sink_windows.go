@@ -49,9 +49,13 @@ type winScreen struct {
 const repeatTimer = 2
 
 func (s *winScreen) placed(side edgeSide) {
+	endDrag(false)
 	ui.Side = side
+	if connected != nil {
+		ui.Plan = connected.plan()
+	}
 	ui.rec.Side = side
-	ui.Status = "向" + side.label() + "移出主屏即可控制对方，沿原边缘移回或按 F12 返回。"
+	ui.Status = "向" + side.label() + "移出相邻边缘可控制对方，移回或按 F12 返回。"
 	var cur point
 	armed = false
 	if win("GetCursorPos", uintptr(unsafe.Pointer(&cur))) != 0 {
@@ -60,8 +64,13 @@ func (s *winScreen) placed(side edgeSide) {
 	}
 	redraw()
 }
-func (s *winScreen) home(pos int) { restore(pos) }
-func (s *winScreen) enter(ratio uint16) error {
+func (s *winScreen) home(l landing) { restoreAt(l.ratio, l.inset) }
+func (s *winScreen) display() display {
+	w, h := monitorSize()
+	return display{w, h, max(96, int(win("GetDpiForSystem"))), 1000, 0}
+}
+func (s *winScreen) moveTo(x, y int) error { return s.mouse.move(x, y) }
+func (s *winScreen) enter(l landing) error {
 	if ui.locked || ui.sleeping || ui.menuOpen || active || !ui.Connected {
 		return errors.New("当前无法接管")
 	}
@@ -70,6 +79,7 @@ func (s *winScreen) enter(ratio uint16) error {
 		return errors.New("显示器不可用")
 	}
 	armed = false
+	endDrag(false)
 	ui.Receiving = true
 	s.mouse = pcMouse{w: w, h: h, side: ui.Side, inject: pcPointer}
 	var delay, speed uint32 = 1, 20
@@ -81,8 +91,9 @@ func (s *winScreen) enter(ratio uint16) error {
 		return errors.New("键盘计时器不可用")
 	}
 	ui.Status = "对方正在控制这台电脑。可从托盘断开连接。"
-	redraw()
-	return s.mouse.move(ui.Side.point(edgeRow(int(ratio), ui.Side.span(w, h)), 3, w, h))
+	err := s.mouse.move(ui.Side.point(edgeRow(l.ratio, ui.Side.span(w, h)), l.inset, w, h))
+	queuePanelRefresh()
+	return err
 }
 func (s *winScreen) edge(x, y int16) int { return s.mouse.exit(x, y) }
 func (s *winScreen) scrollPixels(v, h int16) error {
@@ -105,7 +116,7 @@ func (s *winScreen) reset() error {
 	}
 	var up [8]byte
 	err := errors.Join(s.kb.update(up[:], time.Now()), s.mouse.update(up[:]))
-	ui.Status = "向" + ui.Side.label() + "移出主屏即可控制对方，沿原边缘移回或按 F12 返回。"
-	redraw()
+	ui.Status = "向" + ui.Side.label() + "移出相邻边缘可控制对方，移回或按 F12 返回。"
+	queuePanelRefresh()
 	return err
 }
