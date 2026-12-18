@@ -45,6 +45,24 @@ func trayGesture(modern bool, w, l uintptr) trayAction {
 	return trayIgnore
 }
 
+// Prefer explicit side information. Some hooks mark right Shift as
+// extended, but set-1 has no E0 36 mapping for this physical key.
+func (i *inputs) macRoutedKey(vk, scan, flags uint32) (frame, bool) {
+	if flags&0x12 == 0 {
+		switch vk {
+		case 0xa0, 0xa1:
+			return i.usage(byte(225+4*(vk-0xa0)), flags&0x80 == 0)
+		case 0x10:
+			if scan == 0x36 || scan == 0x2a {
+				flags &^= 1
+			}
+		case 0x14:
+			return i.usage(57, flags&0x80 == 0)
+		}
+	}
+	return i.routedKey(vk, scan, flags)
+}
+
 // Convert physical key changes to the existing PC scan-code path. The
 // emergency key always stays local. Synthetic events do not cross machines.
 func (i *inputs) routedKey(vk, scan, flags uint32) (frame, bool) {

@@ -1,6 +1,7 @@
 //go:build flow
 
 #import <Cocoa/Cocoa.h>
+#import <Carbon/Carbon.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
 #import "flow.h"
 #import "../../macos/motion.h"
@@ -62,8 +63,10 @@ static Gesture gestures[2][5];
 static Axis axes[2][2];
 static CGEventFlags masks[]={kCGEventFlagMaskControl,kCGEventFlagMaskShift,kCGEventFlagMaskAlternate,kCGEventFlagMaskCommand};
 
+// Lock belongs to the remote keyboard for this visit only.
+static struct { BOOL down, consumed, locked; double start; } caps;
 static CGEventFlags flags(void){
-    CGEventFlags f=0;
+    CGEventFlags f=caps.locked?kCGEventFlagMaskAlphaShift:0;
     for(int i=0;i<8;i++) if(mods&(1<<i)) f|=masks[i%4];
     // CGEventSetFlags replaces the original flags, including the side
     // Core Graphics adds when creating a Shift key event.
@@ -140,6 +143,43 @@ static int mappedModifiers(int raw){
     if(!swap)return raw;
     return (raw&0x66)|((raw&0x11)<<3)|((raw&0x88)>>3);
 }
+static int testSwitches;
+static void switchLanguage(BOOL forceEnglish){
+    if(testing){if(!forceEnglish)testSwitches++;return;}
+    TISInputSourceRef current=TISCopyCurrentKeyboardInputSource();
+    if(!current)return;
+    BOOL ascii=TISGetInputSourceProperty(current,kTISPropertyInputSourceIsASCIICapable)==kCFBooleanTrue;
+    if(!ascii){
+        TISInputSourceRef latin=TISCopyCurrentASCIICapableKeyboardInputSource();
+        if(latin){TISSelectInputSource(latin);CFRelease(latin);}
+    }else if(!forceEnglish){
+        // The language lookup can return a parent IM rather than its selectable mode.
+        NSArray *sources=CFBridgingRelease(TISCreateInputSourceList(NULL,false));
+        for(id item in sources){
+            TISInputSourceRef source=(__bridge TISInputSourceRef)item;
+            if(TISGetInputSourceProperty(source,kTISPropertyInputSourceIsSelectCapable)!=kCFBooleanTrue)continue;
+            NSArray *languages=(__bridge NSArray *)TISGetInputSourceProperty(source,kTISPropertyInputSourceLanguages);
+            if([languages containsObject:@"zh-Hans"] && TISSelectInputSource(source)==noErr)break;
+        }
+    }
+    CFRelease(current);
+}
+static void remoteCaps(BOOL down,double t){
+    if(down&&!caps.down){
+        caps.start=t;
+        caps.consumed=caps.locked;
+        caps.locked=NO;
+    }else if(caps.down&&!caps.consumed){
+        // Windows confirms held keys periodically. Never infer a hold
+        // from a timer alone during a network stall.
+        if(t-caps.start>=.5){
+            switchLanguage(YES);
+            caps.locked=YES;
+            caps.consumed=YES;
+        }else if(!down)switchLanguage(NO);
+    }
+    caps.down=down;
+}
 static void keyboard(const uint8_t *b){
     int next[256]={0};
     for(int i=2;i<8;i++){
@@ -147,6 +187,10 @@ static void keyboard(const uint8_t *b){
         if(b[i]<224 && macKey(b[i])>=0)next[b[i]]=1;
     }
     double t=now();
+    if(!peerMac){
+        remoteCaps(next[57],t);
+        next[57]=0;
+    }
     for(int k=4;k<224;k++)if(held[k]&&!next[k])key(macKey(k),false,flags());
     int target=mappedModifiers(b[0]);
     for(int j=0;j<8;j++){
@@ -306,6 +350,7 @@ static void mouse(const uint8_t *b,bool cancel){
 }
 static void resetRemote(void){
     uint8_t empty[8]={0};
+    memset(&caps,0,sizeof caps);
     keyboard(empty);mouse(empty,true);
     memset(axes[1],0,sizeof axes[1]);remote=NO;
 }
@@ -392,6 +437,17 @@ int testInput(void){
            recorded[4].type!=kCGEventKeyUp||recorded[4].flags!=rightFlags||
            recorded[5].type!=kCGEventFlagsChanged||recorded[5].keyCode!=60||recorded[5].flags||mods)return 28;
 
+        eventCount=0;
+        const uint8_t lockKey[8]={0,0,57};
+        remote=YES;testTime=7;keyboard(lockKey);testTime=7.1;keyboard(up);
+        if(testSwitches!=1||caps.locked||eventCount)return 29;
+        keyboard(lockKey);testTime=7.61;keyboard(lockKey);keyboard(lockKey);keyboard(up);
+        keyboard(letter);keyboard(up);
+        if(testSwitches!=1||eventCount!=2||!(recorded[0].flags&kCGEventFlagMaskAlphaShift))return 30;
+        keyboard(lockKey);keyboard(up);
+        if(caps.locked||testSwitches!=1)return 31;
+        keyboard(lockKey);resetRemote();
+        if(testSwitches!=1||caps.down||caps.locked)return 32;
         eventCount=0;
         for(int y=0;y<=65535;y+=4369){
             enterScreen(y,3);

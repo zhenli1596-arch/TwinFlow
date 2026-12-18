@@ -49,6 +49,25 @@ func TestTrayGesture(t *testing.T) {
 	}
 }
 
+func TestMacRoutedKeyboard(t *testing.T) {
+	var i inputs
+	for _, tc := range []struct {
+		vk, scan, flags uint32
+		want            frame
+	}{
+		{0xa1, 54, 1, frame{keyboard, 32}}, {'A', 30, 0, frame{keyboard, 32, 0, 4}},
+		{0xa1, 54, 0x81, frame{keyboard, 0, 0, 4}}, {'A', 30, 128, frame{keyboard}},
+		{0x10, 54, 1, frame{keyboard, 32}}, {0x10, 54, 129, frame{keyboard}},
+		{0x14, 58, 0, frame{keyboard, 0, 0, 57}}, {0x14, 58, 128, frame{keyboard}},
+	} {
+		if got, ok := i.macRoutedKey(tc.vk, tc.scan, tc.flags); !ok || got != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
+	if _, ok := i.macRoutedKey(0xa1, 54, 0x10); ok {
+		t.Fatal("injected shift")
+	}
+}
 func TestRouteEvents(t *testing.T) {
 	var i inputs
 	for _, tc := range []struct {

@@ -51,7 +51,11 @@ func remoteKeyboard(code, msg, data uintptr) uintptr {
 	}
 	var key struct{ vk, scan, flags uint32 }
 	moveBytes.Call(uintptr(unsafe.Pointer(&key)), data, unsafe.Sizeof(key))
-	p, send := state.routedKey(key.vk, key.scan, key.flags)
+	routeKey := state.routedKey
+	if connected != nil && connected.peer == macOS {
+		routeKey = state.macRoutedKey
+	}
+	p, send := routeKey(key.vk, key.scan, key.flags)
 	if !send {
 		return next(code, msg, data)
 	}
