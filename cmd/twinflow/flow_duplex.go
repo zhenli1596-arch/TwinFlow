@@ -15,6 +15,9 @@ const (
 	displayInfo
 	pointerAt
 	panelInfo
+	screenCount
+	screenRect
+	enterAt
 )
 
 type platform byte
@@ -59,6 +62,9 @@ type duplex struct {
 	arrangement
 	seamless           bool
 	gotPanel           bool
+	screens            bool
+	pending            screenDecoder
+	mapSet             *deskMap
 	path               traversal
 	sending, receiving bool
 	serial, incoming   uint32
@@ -71,7 +77,7 @@ func (d *duplex) local(p frame) {
 	switch p[0] {
 	case enter:
 		if d.receiving || d.sending || (d.seamless && !d.arrangement.ready()) {
-			d.home(landing{32768, 4})
+			d.home(landing{ratio: 32768, inset: 4})
 			return
 		}
 		extra := false
@@ -84,6 +90,14 @@ func (d *duplex) local(p frame) {
 		}
 		d.sending = true
 		d.serial++
+		if d.mapSet != nil {
+			x, y := d.path.at.pixels()
+			p = position(enterAt, x)
+			le.PutUint16(p[3:], uint16(y))
+			le.PutUint32(p[5:], d.serial)
+			d.emit(p)
+			return
+		}
 		p[3] = byte(d.side)
 		le.PutUint32(p[4:], d.serial)
 		if extra {
@@ -117,7 +131,7 @@ func returnPacket(ratio int, serial uint32) frame {
 }
 func (d *duplex) stop() error {
 	if d.sending {
-		d.home(landing{32768, 4})
+		d.home(landing{ratio: 32768, inset: 4})
 	}
 	if d.receiving {
 		d.receiving = false
@@ -183,6 +197,7 @@ func (d *duplex) commit(v alignment) error {
 			return fmt.Errorf("保存屏幕布局失败: %w", err)
 		}
 		d.alignment = v
+		d.rebuildMap()
 		d.path = traversal{}
 		d.screen.placed(v.side)
 	}
@@ -195,6 +210,11 @@ func (d *duplex) incomingFrame(p frame) error {
 	switch p[0] {
 	case ping:
 		return nil
+	case screenCount, screenRect:
+		if !d.screens || d.gotPanel || d.there.valid() {
+			return errDisplay
+		}
+		return d.pending.add(p)
 	case panelInfo:
 		size := panelSize{Width: int(le.Uint16(p[1:])), Height: int(le.Uint16(p[3:]))}
 		if !d.calibratable || d.gotPanel || (size != (panelSize{}) && !size.Valid()) {
@@ -206,6 +226,10 @@ func (d *duplex) incomingFrame(p frame) error {
 	case displayInfo:
 		m := readDisplay(p)
 		m.panel = d.there.panel
+		m.group = d.there.group
+		if d.pending.finish(&m) != nil {
+			return errDisplay
+		}
 		if !d.seamless || !m.valid() || (d.calibratable && !d.gotPanel) {
 			return errors.New("对方的屏幕尺寸无效")
 		}
@@ -215,6 +239,7 @@ func (d *duplex) incomingFrame(p frame) error {
 			}
 			d.path = traversal{}
 			d.there = m
+			d.rebuildMap()
 			d.screen.placed(d.side)
 		} else {
 			d.there = m
@@ -228,11 +253,17 @@ func (d *duplex) incomingFrame(p frame) error {
 		if !d.server {
 			return d.commit(readAlignment(p))
 		}
-	case enter:
+	case enter, enterAt:
+		if (p[0] == enterAt) != (d.mapSet != nil) {
+			return errDisplay
+		}
 		id := le.Uint32(p[4:])
+		if p[0] == enterAt {
+			id = le.Uint32(p[5:])
+		}
 		// In a simultaneous crossing only the original listener continues.
 		// An old rejection cannot cancel a newer handoff.
-		if edgeSide(p[3]) != d.side.opposite() || (d.sending && d.server) || (d.seamless && !d.arrangement.ready()) {
+		if (p[0] == enter && edgeSide(p[3]) != d.side.opposite()) || (d.sending && d.server) || (d.seamless && !d.arrangement.ready()) {
 			d.emit(returnPacket(32768, id))
 			return nil
 		}
@@ -240,14 +271,21 @@ func (d *duplex) incomingFrame(p frame) error {
 			return errors.New("重复的跨屏请求")
 		}
 		if d.sending {
-			d.home(landing{32768, 4})
+			d.home(landing{ratio: 32768, inset: 4})
 			d.emit(frame{leave})
 		}
 		d.receiving = true
 		d.incoming = id
-		entry := landing{int(le.Uint16(p[1:])), 3}
+		entry := landing{ratio: int(le.Uint16(p[1:])), inset: 3}
 		if d.seamless {
 			entry.inset = int(p[8])
+		}
+		if p[0] == enterAt {
+			x, y := int(le.Uint16(p[1:])), int(le.Uint16(p[3:]))
+			if !d.here.contains(x, y) {
+				return errDisplay
+			}
+			entry = atPixel(x, y)
 		}
 		if err := d.screen.enter(entry); err != nil {
 			_ = d.giveBack(32768)
@@ -256,7 +294,7 @@ func (d *duplex) incomingFrame(p frame) error {
 		return nil
 	case returned:
 		if d.sending && le.Uint32(p[4:]) == d.serial {
-			d.home(landing{int(le.Uint16(p[1:])), 4})
+			d.home(landing{ratio: int(le.Uint16(p[1:])), inset: 4})
 		}
 		return nil
 	case leave:
@@ -278,7 +316,7 @@ func (d *duplex) incomingFrame(p frame) error {
 				return errors.New("未启用屏幕排列")
 			}
 			x, y := int(le.Uint16(p[1:])), int(le.Uint16(p[3:]))
-			if x >= d.here.w || y >= d.here.h {
+			if !d.here.contains(x, y) {
 				return errDisplay
 			}
 			return d.screen.moveTo(x, y)

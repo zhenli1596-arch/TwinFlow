@@ -5,7 +5,10 @@ package monitor
 #include <CoreGraphics/CoreGraphics.h>
 */
 import "C"
-import "math"
+import (
+	"image"
+	"math"
+)
 
 // Active returns the active desktops in the current login session.
 func Active() []Screen {
@@ -21,7 +24,8 @@ func Active() []Screen {
 	screens := make([]Screen, 0, n)
 	for _, id := range ids[:n] {
 		mm := C.CGDisplayScreenSize(id)
-		bounds := C.CGDisplayBounds(id).size
+		rect := C.CGDisplayBounds(id)
+		bounds := rect.size
 		width, height := float64(mm.width), float64(mm.height)
 		w, h := int(bounds.width), int(bounds.height)
 		var size Size
@@ -30,7 +34,8 @@ func Active() []Screen {
 		if math.Abs(width-float64(w)*25.4/72) > 1 || math.Abs(height-float64(h)*25.4/72) > 1 {
 			size = Size{int(math.Round(width * 10)), int(math.Round(height * 10))}.Oriented(w, h)
 		}
-		screens = append(screens, Screen{id == main, size})
+		x, y := int(rect.origin.x), int(rect.origin.y)
+		screens = append(screens, Screen{Primary: id == main, Size: size, Bounds: image.Rect(x, y, x+w, y+h)})
 	}
 	return screens
 }

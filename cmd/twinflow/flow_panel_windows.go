@@ -52,6 +52,7 @@ func readText(h uintptr) string {
 }
 func init() {
 	route = &remoteRoute{start: startRoute, stop: stopRoute, valid: validRoute, paint: paintRoute,
+		anchor:  routeAnchor,
 		side:    func() edgeSide { return ui.Side },
 		blocked: func() bool { return connected == nil || connected.receiving || ui.drag != nil || ui.Calibrating },
 		cross: func(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
@@ -73,6 +74,7 @@ func init() {
 	}
 }
 func load() {
+	ui.PhysicalOnly = physicalOnly()
 	rec, e := loadBond()
 	ui.Blocked = e != nil
 	ui.rec = rec
@@ -221,6 +223,7 @@ func watchWindows(addr string) {
 			ui.scan++
 			ui.Scanning = false
 			ui.Connected = true
+			ui.Adapter = connected.adapter
 			ui.Manual = false
 			ui.Paused = false
 			ui.rec = b
@@ -241,6 +244,7 @@ func watchWindows(addr string) {
 			ui.Calibrating = false
 			ui.Plan = arrangement{}
 			ui.Connected = false
+			ui.Adapter = ""
 			ui.Receiving = false
 			ui.Clip = clipUnavailable
 			ui.Status = "已恢复本机控制，等待对方重新连接。"
@@ -373,6 +377,24 @@ func invoke(id int) {
 		scan()
 	case chooseID:
 		choose()
+	case nicID:
+		if active || ui.Receiving || ui.Waiting || ui.Calibrating {
+			return
+		}
+		if setPhysicalOnly(!ui.PhysicalOnly) != nil {
+			ui.Status = "无法保存网卡设置。"
+			break
+		}
+		ui.scan++
+		ui.Scanning = false
+		ui.devices = nil
+		ui.Count = 0
+		ui.selectedIP = ""
+		disconnect("网卡设置已更新。")
+		load()
+		if !ui.Paused && !ui.Manual {
+			scan()
+		}
 	case clipID:
 		if ui.Connected && ui.Clip.clickable() {
 			toggleClip()
@@ -566,7 +588,7 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		return 0
 	case 0x7e: // WM_DISPLAYCHANGE: keep coordinates and the confinement box consistent.
 		if ui.Connected {
-			disconnect("主屏已更改，正在重连…")
+			disconnect("显示器排列已更改，正在重连…")
 			scan()
 		}
 		return 0

@@ -2,12 +2,24 @@
 
 package main
 
-import "math"
+import (
+	"image"
+	"math"
+)
 
 func previewArrangement() arrangement {
 	l, r := newDisplay(1920, 1080, 96, 1000, 0), newDisplay(2560, 1440, 144, 1000, 0)
 	l.panel, r.panel = panelSize{Width: 5984, Height: 3408}, panelSize{Width: 5310, Height: 2990}
 	return arrangement{l, r, alignment{side: rightEdge, shift: 260}, true}
+}
+
+func previewGroups() arrangement {
+	a := previewArrangement()
+	a.here.group = &screenSet{rects: []image.Rectangle{image.Rect(0, 0, 1920, 1080), image.Rect(0, 1080, 1920, 2160)}}
+	a.here.h = 2160
+	a.there.group = &screenSet{rects: []image.Rectangle{image.Rect(0, 1440, 2560, 2880), image.Rect(0, 0, 2560, 1440)}}
+	a.there.h = 2880
+	return a
 }
 
 // One preview and one drag calculation for AppKit and the Windows panel.
@@ -39,6 +51,10 @@ func (a arrangement) diagram(box tile) diagram {
 	case bottomEdge:
 		dx, dy = float64(a.offset()), h
 	}
+	if a.grouped() {
+		delta := a.desks().shift
+		dx, dy = float64(delta.X), float64(delta.Y)
+	}
 	// Keep the scale constant as the pair rotates. Centre the two display
 	// centres where possible, then fit them both into the available space.
 	k := min(box.w/(w+u), box.h/(h+v))
@@ -61,10 +77,18 @@ func beginDrag(a arrangement, box tile, x, y float64) *layoutDrag {
 		return nil
 	}
 	g := a.diagram(box)
-	sign := 1.
-	if g.home.contains(x, y) {
-		sign = -1
-	} else if !g.peer.contains(x, y) {
+	sign := 0.
+	parts, _ := g.parts(a)
+	for _, r := range parts {
+		if r.contains(x, y) {
+			sign = -1
+			if r.peer {
+				sign = 1
+			}
+			break
+		}
+	}
+	if sign == 0 {
 		return nil
 	}
 	delta := vector{g.peer.x + g.peer.w/2 - g.home.x - g.home.w/2, g.peer.y + g.peer.h/2 - g.home.y - g.home.h/2}
@@ -101,12 +125,61 @@ func (d *layoutDrag) moved(box tile, x, y float64) arrangement {
 	// Snap to centre or to matching leading/trailing corners.
 	distance := parallel / g.scale
 	near := 4 / g.scale
-	for _, candidate := range []float64{0, float64(m-n) / 2, float64(n-m) / 2} {
+	snap := func(candidate float64) {
 		if gap := math.Abs(parallel/g.scale - candidate); gap < near {
 			near, distance = gap, candidate
 		}
 	}
+	snap(0)
+	snap(float64(m-n) / 2)
+	snap(float64(n-m) / 2)
+	// Snap recessed corners, too. The drawing may be hundreds of
+	// times smaller than the desktops, making exact alignment difficult.
+	if a.grouped() {
+		l, r := a.dimensions()
+		home, peer := makeDesk(a.here, l), makeDesk(a.there, r)
+		for _, p := range home.layout {
+			for _, q := range peer.layout {
+				for _, u := range []image.Point{p.Min, p.Max} {
+					for _, v := range []image.Point{q.Min, q.Max} {
+						snap(float64(a.side.along(u) - a.side.along(v) - (n-m)/2))
+					}
+				}
+			}
+		}
+	}
 	a.shift = int(math.Round(distance))
-	a.shift = a.offset() - (n-m)/2
+	a.shift = max(-65535, min(65535, a.offset()-(n-m)/2))
 	return a
+}
+
+type diagramTile struct {
+	tile
+	peer   bool
+	number int
+}
+type diagramLine struct{ from, to vector }
+
+func (g diagram) parts(a arrangement) ([]diagramTile, []diagramLine) {
+	if !a.grouped() {
+		return []diagramTile{{g.home, false, 1}, {g.peer, true, 1}}, []diagramLine{{g.from, g.to}}
+	}
+	m := a.desks()
+	toView := func(p image.Point) vector {
+		return vector{g.home.x + float64(p.X)*g.scale, g.home.y + float64(p.Y)*g.scale}
+	}
+	var screens []diagramTile
+	var lines []diagramLine
+	for side, b := range []desk{m.home, m.peer} {
+		for i, r := range b.layout {
+			p, q := toView(r.Min), toView(r.Max)
+			screens = append(screens, diagramTile{tile{p.x, p.y, q.x - p.x, q.y - p.y}, side == 1, i + 1})
+		}
+	}
+	for _, c := range m.seams {
+		s := c.side
+		edge := s.border(m.home.layout[c.home])
+		lines = append(lines, diagramLine{toView(s.axes(edge, c.lo)), toView(s.axes(edge, c.hi))})
+	}
+	return screens, lines
 }

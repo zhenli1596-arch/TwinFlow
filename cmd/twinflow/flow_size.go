@@ -13,9 +13,7 @@ import (
 
 type panelSize = monitor.Size
 
-func detectedPanel(w, h int) panelSize {
-	return monitor.PrimarySize(monitor.Active()).Oriented(w, h)
-}
+func (m display) detectScreens() display { return m.withScreens(monitor.Active()) }
 
 func panelPacket(p panelSize) frame {
 	f := frame{panelInfo}
@@ -67,6 +65,7 @@ func (m display) size(inches int) panelSize {
 	if inches == 0 {
 		return m.panel
 	}
+	m = m.single()
 	k := 25.4 * float64(inches) / math.Hypot(float64(m.w), float64(m.h))
 	return panelSize{Width: int(math.Round(float64(m.w) * k)), Height: int(math.Round(float64(m.h) * k))}
 }
@@ -90,12 +89,15 @@ func panelUnits(p panelSize) extent {
 func (m display) logicalSize() extent { return extent{m.logical(m.w), m.logical(m.h)} }
 func (a arrangement) dimensions() (extent, extent) {
 	if l, r, ok := a.physicalSizes(); ok {
-		return panelUnits(l), panelUnits(r)
+		return a.here.scaledExtent(panelUnits(l)), a.there.scaledExtent(panelUnits(r))
 	}
 	return a.here.logicalSize(), a.there.logicalSize()
 }
 
 func (a arrangement) sizeCaption() string {
+	if a.grouped() {
+		return fmt.Sprintf("本机 %d 屏   ·   对方 %d 屏", len(a.here.monitors()), len(a.there.monitors()))
+	}
 	l, r, ok := a.physicalSizes()
 	if !ok {
 		return "尺寸不全，暂按桌面比例排列"

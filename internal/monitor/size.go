@@ -1,7 +1,10 @@
 // Package monitor reads physical dimensions without exposing monitor identities.
 package monitor
 
-import "math"
+import (
+	"image"
+	"math"
+)
 
 // Size is measured in tenths of a millimetre. Zero means unavailable.
 type Size struct{ Width, Height int }
@@ -26,6 +29,7 @@ func (p Size) Inches10() int {
 }
 
 type Screen struct {
+	Bounds  image.Rectangle // native desktop coordinates, including negative origins
 	Primary bool
 	Size    Size
 }

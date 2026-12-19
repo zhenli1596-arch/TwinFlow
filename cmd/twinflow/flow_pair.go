@@ -282,22 +282,6 @@ const answer = "TwinFlow/4!"
 
 type nearby struct{ Name, Address string }
 
-func targets() []net.IPNet {
-	list, _ := net.Interfaces()
-	var result []net.IPNet
-	for _, it := range list {
-		if it.Flags&net.FlagUp == 0 || it.Flags&net.FlagBroadcast == 0 || it.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		a, _ := it.Addrs()
-		for _, ip := range a {
-			if n, ok := ip.(*net.IPNet); ok && lan(n.IP) {
-				result = append(result, net.IPNet{IP: n.IP.To4(), Mask: n.Mask})
-			}
-		}
-	}
-	return result
-}
 func neighbors(src net.IP, nets []net.IPNet) bool {
 	if !lan(src) {
 		return false
@@ -362,32 +346,38 @@ func parseReply(msg, nonce string, key []byte) string {
 	}
 	return n
 }
-func announce(ctx context.Context, b bond) {
-	sock, err := net.ListenUDP("udp4", &net.UDPAddr{Port: discoverPort})
+
+// Broadcast reception needs a wildcard socket. Validate the incoming
+// interface from packet metadata before inspecting or answering a probe.
+// Send the response on the same interface, from the discovery port.
+func announce(ctx context.Context, b bond, nets []lanAdapter) {
+	strict := nets[0].strict
+	sock, err := (lanAdapter{strict: strict}).udp(ctx, discoverPort)
 	if err != nil {
 		return
 	}
 	defer sock.Close()
-	stop := context.AfterFunc(ctx, func() { sock.Close() })
-	defer stop()
+	defer context.AfterFunc(ctx, func() { sock.Close() })()
 	var buf [128]byte
-	var nets []net.IPNet
-	var refresh time.Time
 	name := myName()
 	for ctx.Err() == nil {
-		n, src, e := sock.ReadFromUDP(buf[:])
+		size, index, src, e := readDatagram(sock, buf[:], strict)
 		if e != nil {
 			return
 		}
-		if time.Now().After(refresh) {
-			nets = targets()
-			refresh = time.Now().Add(5 * time.Second)
-		}
-		if !neighbors(src.IP, nets) {
-			continue
-		}
-		if msg := reply(string(buf[:n]), b, name); msg != "" {
-			sock.WriteToUDP([]byte(msg), src)
+		for _, n := range nets {
+			if !n.accepts(src.IP, index) {
+				continue
+			}
+			msg := reply(string(buf[:size]), b, name)
+			if msg != "" && ctx.Err() == nil {
+				if strict {
+					sock.WriteMsgUDP([]byte(msg), n.packetInfo(), src)
+				} else {
+					sock.WriteToUDP([]byte(msg), src)
+				}
+			}
+			break
 		}
 	}
 }
@@ -396,14 +386,14 @@ func discover(b bond) []nearby {
 	var wg sync.WaitGroup
 	ch := make(chan nearby, 16)
 	for _, n := range nets {
-		dst := broadcast(n)
+		dst := broadcast(n.IPNet)
 		if dst == nil {
 			continue
 		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sock, e := net.ListenUDP("udp4", &net.UDPAddr{IP: n.IP})
+			sock, e := n.udp(context.Background(), 0)
 			if e != nil {
 				return
 			}
@@ -413,16 +403,19 @@ func discover(b bond) []nearby {
 			nonce := string(rnd[:])
 			q := probe + nonce
 			sock.SetDeadline(time.Now().Add(1100 * time.Millisecond))
+			if !n.strict && physicalOnly() {
+				return
+			}
 			if _, e = sock.WriteToUDP([]byte(q+proof(b.Key, q)), &net.UDPAddr{IP: dst, Port: discoverPort}); e != nil {
 				return
 			}
 			var buf [256]byte
 			for {
-				size, src, err := sock.ReadFromUDP(buf[:])
+				size, index, src, err := readDatagram(sock, buf[:], n.strict)
 				if err != nil {
 					return
 				}
-				if src.Port != discoverPort || !neighbors(src.IP, []net.IPNet{n}) {
+				if src.Port != discoverPort || !n.accepts(src.IP, index) {
 					continue
 				}
 				name := parseReply(string(buf[:size]), nonce, b.Key)

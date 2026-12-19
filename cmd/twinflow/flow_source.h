@@ -12,7 +12,7 @@ static void showDirection(void){
     info.stringValue=[NSString stringWithFormat:@"已连接  %@  ·  %@\n%@",peerName,peerMac?@"Mac":@"Windows",summary];
     statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":@"";
     statusItem.button.toolTip=summary;
-    layoutChoice.enabled=!sending&&!remote;
+    networkCheck.enabled=layoutChoice.enabled=!sending&&!remote;
     arrangeButton.enabled=layoutChoice.enabled&&(preview||canArrange());
 }
 static void discardTap(CFMachPortRef *port){
@@ -37,15 +37,16 @@ static void placeHome(CGPoint target){
     if(e)post(e,CGEventGetFlags(e));
     else if(!testing)CGWarpMouseCursorPosition(target);
 }
-static void returnHome(int ratio,int inset){
+static void returnToPoint(CGPoint target){
     if(!sending)return;
     sending=NO;armed=0;
-    placeHome(borderPoint(ratio,inset));
+    placeHome(target);
     if(cursorHidden)CGDisplayShowCursor(CGMainDisplayID());
     cursorHidden=NO;
     discardTap(&sendTap);
     dispatch_async(dispatch_get_main_queue(),^{showDirection();});
 }
+static void returnHome(int ratio,int inset){if(sending)returnToPoint(borderPoint(ratio,inset));}
 static void yieldControl(void){
     if(!sending)return;
     macForward(2,0,0);
@@ -151,19 +152,21 @@ static CGEventRef onMotion(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void
     int w=(int)r.size.width,h=(int)r.size.height;
     if(CGDisplayIsMain(CGMainDisplayID())&&CGDisplayIsActive(CGMainDisplayID())){
         // A tap may observe a pre-clamped point on a fast report.
-        if(!CGRectContainsPoint(r,p) && NSScreen.screens.count>1)return e;
-        x=MAX(0,MIN(w-1,x)); y=MAX(0,MIN(h-1,y));
+        if(!CGRectContainsPoint(r,p) && NSScreen.screens.count==1){
+            x=MAX(0,MIN(w-1,x)); y=MAX(0,MIN(h-1,y));
+        }
         int ratio=macMotion(x,y,dx,dy,w,h,&armed);
         if(ratio>=0 && takeControl(ratio))return NULL;
     }
     return e;
 }
-int connectScreen(int id,int peer,const char *name){
+int connectScreen(int id,int peer,const char *name,const char *adapter){
     if(!sharing||session!=id)return 0;
     if(!installTap(&boundaryTap,CGEventMaskBit(kCGEventMouseMoved),onMotion)){
         info.stringValue=@"无法监听屏幕边缘，请为 TwinFlow 允许辅助功能和输入监控。";
         return 0;
     }
+    adapterInfo.stringValue=[NSString stringWithFormat:@"本机网卡   %s",adapter];
     linked=YES;peerMac=peer==1;peerName=[NSString stringWithUTF8String:name];
     findPeer.enabled=NO;
     return 1;
@@ -173,6 +176,7 @@ void disconnectScreen(int id){
     returnHome(32768,4);
     if(remote)resetRemote();
     linked=NO;armed=0;
+    adapterInfo.stringValue=@"本机网卡   未连接";networkCheck.enabled=YES;
     discardTap(&boundaryTap);discardTap(&sendTap);
     statusItem.button.title=@"";
     statusItem.button.toolTip=@"TwinFlow";

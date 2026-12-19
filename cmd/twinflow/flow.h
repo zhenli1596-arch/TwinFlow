@@ -14,7 +14,7 @@ int showUpdate(const char *text,int confirm);
 void finishUpdate(void);
 void enqueueUI(void);
 void sharingEnded(int id,const char *msg);
-int connectScreen(int id,int peer,const char *name);
+int connectScreen(int id,int peer,const char *name,const char *adapter);
 void disconnectScreen(int id);
 void nearbyMenu(int id,const char *list);
 void localDisplay(int *w,int *h,int *gain,int *mask);
@@ -27,6 +27,8 @@ typedef struct {
 
 typedef struct {
     LayoutScreen screens[2];
-    double fromX, fromY, toX, toY;
+    int count, joins;
+    struct LayoutTile { double x,y,width,height; int peer,number; } tiles[64];
+    struct LayoutLine { double fromX,fromY,toX,toY; } lines[256];
     int canCalibrate, physical;
 } LayoutPreview;

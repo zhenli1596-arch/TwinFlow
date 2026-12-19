@@ -13,7 +13,8 @@ static BOOL sharing,local,remote,sending,linked,peerMac;
 static int side=2,armed;
 static NSString *peerName;
 static NSPopUpButton *layoutChoice;
-static NSButton *findPeer,*arrangeButton;
+static NSButton *findPeer,*arrangeButton,*networkCheck;
+static NSTextField *adapterInfo;
 static NSPanel *layoutSheet;
 static void closeLayoutSheet(BOOL apply);
 static NSStatusItem *statusItem;
@@ -26,8 +27,9 @@ static NSButton *approve,*deny,*forget,*clip;
 static int pairToken;
 static void pairingUI(NSString *msg,int token){
     approve.hidden=deny.hidden=!msg;
+    networkCheck.enabled=!msg&&!sending&&!remote;
     findPeer.enabled=!msg&&!linked&&(preview||bondState()==0);
-    info.frame=NSMakeRect(24,486,msg?321:510,40);
+    info.frame=NSMakeRect(24,518,msg?321:510,40);
     info.font=[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
     info.textColor=NSColor.secondaryLabelColor;
     if(msg){
@@ -295,13 +297,14 @@ static CGPoint borderPoint(int ratio,int inset){
     if(side<=2)return CGPointMake(r.origin.x+(side==1?inset:w-inset),r.origin.y+h*p);
     return CGPointMake(r.origin.x+w*p,r.origin.y+(side==3?inset:h-inset));
 }
-static void enterScreen(uint16_t y,int inset){
+static void enterPoint(CGPoint target){
     if(!testing)closeLayoutSheet(NO);
     remote=YES;armed=0;
-    pos=borderPoint(y,inset);
+    pos=target;
     pointer(kCGEventMouseMoved,0,0,0);
     if(!testing)showDirection();
 }
+static void enterScreen(uint16_t y,int inset){enterPoint(borderPoint(y,inset));}
 static int exitHeight(int dx,int dy){
     if(buttons)return -1;
     CGRect r=screen();
@@ -319,14 +322,17 @@ static int exitHeight(int dx,int dy){
     return (int)lround(along*65535/last);
 }
 static int passed;
-static void moveRemote(double x,double y){
-    CGRect r=screen();
+static void moveRemotePoint(CGPoint target){
     CGPoint old=pos;
-    pos.x=fmin(CGRectGetMaxX(r)-1,fmax(r.origin.x,x));
-    pos.y=fmin(CGRectGetMaxY(r)-1,fmax(r.origin.y,y));
+    pos=target;
     int button=passed?__builtin_ctz(passed):0;
     CGEventType type=!passed?kCGEventMouseMoved:button==0?kCGEventLeftMouseDragged:button==1?kCGEventRightMouseDragged:kCGEventOtherMouseDragged;
     pointer(type,button,pos.x-old.x,pos.y-old.y);
+}
+static void moveRemote(double x,double y){
+    CGRect r=screen();
+    moveRemotePoint(CGPointMake(fmin(CGRectGetMaxX(r)-1,fmax(r.origin.x,x)),
+                               fmin(CGRectGetMaxY(r)-1,fmax(r.origin.y,y))));
 }
 static void mouse(const uint8_t *b,bool cancel){
     int dx=(int16_t)(b[1]|b[2]<<8),dy=(int16_t)(b[3]|b[4]<<8);
@@ -543,6 +549,12 @@ int testInput(void){
         if(eventCount!=3||recorded[1].position.x!=1907||recorded[2].dx!=-26||
            recorded[2].position.y!=467)return 33;
         resetRemote();
+        eventCount=0;
+        enterPoint(CGPointMake(-1150,-75));
+        moveRemotePoint(CGPointMake(-1134,-90));
+        if(eventCount!=2||recorded[0].position.x!=-1150||recorded[1].position.y!=-90||
+           recorded[1].dx!=16||recorded[1].dy!=-15)return 34;
+        resetRemote();
         return 0;
     }
 }
@@ -556,9 +568,11 @@ int deliver(int id,int op,uint64_t data){
     case 3:mouse((const uint8_t*)&data,false);break;
     case 4:keyboard((const uint8_t*)&data);break;
     case 5:returnHome((uint16_t)data,(uint16_t)(data>>16));break;
-    case 8:{
-        CGRect r=screen();
-        moveRemote(r.origin.x+(uint16_t)data,r.origin.y+(uint16_t)(data>>16));
+    case 8:case 9:case 10:{
+        CGPoint target=CGPointMake((int32_t)data,(int32_t)(data>>32));
+        if(op==8)moveRemotePoint(target);
+        else if(op==9)enterPoint(target);
+        else returnToPoint(target);
         break;
     }
     case 6:closeLayoutSheet(NO);side=(int)data;armed=0;[layoutChoice selectItemAtIndex:side-1];showDirection();break;
@@ -918,6 +932,16 @@ static NSString *flowOptionKey(int i){
     findPeer.enabled=NO;
     startShare(++session,(char*)ip.UTF8String);
 }
+- (void)networkMode:(NSButton*)sender {
+    BOOL on=sender.state==NSControlStateValueOn;
+    if(preview)return;
+    if(sending||remote||!approve.hidden||!changeHardwareMode(on)){
+        sender.state=hardwareMode()?NSControlStateValueOn:NSControlStateValueOff;
+        if(!sending&&!remote&&approve.hidden)info.stringValue=@"无法保存网卡设置。";
+        return;
+    }
+    if(sharing){[self start:nil];[self start:nil];}
+}
 - (void)start:(id)sender {
     if(sharing){
         stopShare();disconnectScreen(session);++session;sharing=NO;
@@ -968,32 +992,38 @@ static NSString *flowOptionKey(int i){
     [edit.submenu addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
     [edit.submenu addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
     NSApp.mainMenu=main;
-    window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,560,650) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
+    window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,560,682) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
     window.title=@"TwinFlow";window.releasedWhenClosed=NO;view=window.contentView;
-    [self label:@"跨屏键鼠" x:24 y:605 size:18];
-    arrangeButton=[self button:@"排列屏幕…" x:135 y:599 action:@selector(arrangeScreens:) check:NO];
+    [self label:@"跨屏键鼠" x:24 y:637 size:18];
+    arrangeButton=[self button:@"排列屏幕…" x:135 y:631 action:@selector(arrangeScreens:) check:NO];
     arrangeButton.enabled=NO;
-    arrangeButton.toolTip=@"拖动两块屏幕设置相邻边缘。两端升级到 0.9 后可校准尺寸。";
-    [self label:@"对方屏幕在本机" x:296 y:606 size:13];
-    layoutChoice=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(403,601,137,29) pullsDown:NO];
+    arrangeButton.toolTip=@"拖动屏幕组调整相对位置。两端升级到 0.10 后支持多屏。";
+    [self label:@"对方屏幕在本机" x:296 y:638 size:13];
+    layoutChoice=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(403,633,137,29) pullsDown:NO];
     [layoutChoice addItemsWithTitles:@[@"←  左侧",@"→  右侧",@"↑  上方",@"↓  下方"]];
     [layoutChoice selectItemAtIndex:1];layoutChoice.enabled=NO;
     layoutChoice.toolTip=@"选择方向并居中对齐，两台电脑自动同步保存。";
     layoutChoice.target=self;layoutChoice.action=@selector(chooseSide:);[view addSubview:layoutChoice];
-    pairHint=[self label:@"两端打开共享，在任一端选择对方，然后核对数字。" x:24 y:572 size:13];
-    start=[self button:@"开始共享" x:18 y:531 action:@selector(start:) check:NO];
-    findPeer=[self button:@"选择设备…" x:128 y:531 action:@selector(find:) check:NO];
+    pairHint=[self label:@"两端打开共享，在任一端选择对方，然后核对数字。" x:24 y:604 size:13];
+    start=[self button:@"开始共享" x:18 y:563 action:@selector(start:) check:NO];
+    findPeer=[self button:@"选择设备…" x:128 y:563 action:@selector(find:) check:NO];
     findPeer.enabled=preview||bondState()==0;
-    clip=[self button:@"双向剪贴板" x:266 y:539 action:@selector(changeClipboard:) check:YES];
+    clip=[self button:@"双向剪贴板" x:266 y:571 action:@selector(changeClipboard:) check:YES];
     clip.enabled=NO;
     clip.toolTip=@"首次需两端同意。之后任一端可随时开关，自动记住选择。复制的文字、截图和文件会传到对方，可能包含密码。";
-    forget=[self button:@"取消配对…" x:433 y:531 action:@selector(unpair:) check:NO];
-    info=[self label:@"配对后自动重连。连接后可开启文字、截图和文件同步。" x:24 y:486 size:12];
-    info.frame=NSMakeRect(24,486,510,40);info.maximumNumberOfLines=2;info.selectable=YES;
+    forget=[self button:@"取消配对…" x:433 y:563 action:@selector(unpair:) check:NO];
+    info=[self label:@"配对后自动重连。连接后可开启文字、截图和文件同步。" x:24 y:518 size:12];
+    info.frame=NSMakeRect(24,518,510,40);info.maximumNumberOfLines=2;info.selectable=YES;
     info.font=[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
-    approve=[self button:@"数字一致" x:431 y:491 action:@selector(decide:) check:NO];
-    deny=[self button:@"拒绝" x:354 y:491 action:@selector(decide:) check:NO];
+    approve=[self button:@"数字一致" x:431 y:523 action:@selector(decide:) check:NO];
+    deny=[self button:@"拒绝" x:354 y:523 action:@selector(decide:) check:NO];
     approve.hidden=deny.hidden=YES;
+    adapterInfo=[self label:@"本机网卡   未连接" x:24 y:492 size:13];
+    adapterInfo.frame=NSMakeRect(24,490,352,22);
+    adapterInfo.lineBreakMode=NSLineBreakByTruncatingTail;
+    networkCheck=[self button:@"仅用实体网卡" x:421 y:492 action:@selector(networkMode:) check:YES];
+    networkCheck.state=(preview||hardwareMode())?NSControlStateValueOn:NSControlStateValueOff;
+    networkCheck.toolTip=@"仅允许本机有线和 Wi-Fi，排除 VPN 和虚拟网卡。切换后会自动重连。";
     [self line:480];
     [self label:@"本地鼠标" x:24 y:441 size:17];
     toggle=[self button:@"开启本地增强" x:415 y:437 action:@selector(toggle:) check:NO];
@@ -1032,6 +1062,7 @@ static NSString *flowOptionKey(int i){
     [self label:@"关闭窗口后仍在菜单栏运行。退出应用即可停止全部功能。" x:24 y:16 size:12];
     if(preview){
         if([NSProcessInfo.processInfo.arguments containsObject:@"--linked-view"]){
+            adapterInfo.stringValue=@"本机网卡   Wi-Fi · en0";
             peerName=@"Studio";linked=YES;peerMac=YES;side=3;
             findPeer.enabled=NO;layoutChoice.enabled=YES;[layoutChoice selectItemAtIndex:2];
             start.title=@"停止共享";clip.enabled=YES;showDirection();

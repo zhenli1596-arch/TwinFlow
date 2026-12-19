@@ -12,6 +12,7 @@ import (
 )
 
 type connectionResult struct {
+	nic   lanAdapter
 	c     *tls.Conn
 	hello frame
 	err   error
@@ -28,19 +29,42 @@ func openSession(ctx context.Context, rec bond, addr string, ask confirmation) c
 	}
 	r := connectionResult{rec: rec}
 	ip := net.ParseIP(addr)
-	if !neighbors(ip, targets()) {
-		r.err = errors.New("请填写与本机同一局域网的对方 IPv4 地址")
+	nets := targets()
+	if len(nets) == 0 {
+		r.err = errNoLAN
+		if physicalOnly() {
+			r.err = errNoHardware
+		}
 		return r
 	}
-	return dialSession(ctx, rec, addr, net.JoinHostPort(addr, port), ask, storeBond)
+	for _, n := range nets {
+		if !n.accepts(ip, n.index) {
+			continue
+		}
+		r = dialSession(ctx, rec, addr, net.JoinHostPort(addr, port), ask, storeBond, n.tcpDialer(4*time.Second))
+		r.nic = n
+		if r.c != nil || errors.Is(r.err, rejected) || ctx.Err() != nil || (len(rec.Key) == 0 && !errors.Is(r.err, errNotFound)) {
+			return r
+		}
+	}
+	if r.err == nil {
+		r.err = errors.New("请填写与本机同一局域网的对方 IPv4 地址")
+		if physicalOnly() && lan(ip) {
+			r.err = errors.New("请确认对方与本机的实体有线或 Wi-Fi 位于同一网段。")
+		}
+	}
+	return r
 }
-func dialSession(ctx context.Context, rec bond, addr, endpoint string, ask confirmation, save func(context.Context, bond) error) connectionResult {
+
+var errNotFound = errors.New("未找到设备，请确认对方已打开新版共享")
+
+func dialSession(ctx context.Context, rec bond, addr, endpoint string, ask confirmation, save func(context.Context, bond) error, dialer net.Dialer) connectionResult {
 	r := connectionResult{rec: rec}
-	dialer := net.Dialer{Timeout: 4 * time.Second}
+
 	if len(rec.Key) == 0 {
 		raw, e := dialer.DialContext(ctx, "tcp4", endpoint)
 		if e != nil {
-			r.err = errors.New("未找到设备，请确认对方已打开新版共享")
+			r.err = errNotFound
 			return r
 		}
 		next, e := pairChannel(ctx, raw, false, myName(), ask)

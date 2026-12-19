@@ -5,9 +5,10 @@ package main
 import (
 	"errors"
 	"math"
+	"slices"
 )
 
-var errDisplay = errors.New("主屏尺寸已更改，正在重连")
+var errDisplay = errors.New("显示器排列已更改，正在重连")
 
 // Native coordinates are Quartz points or Windows pixels. DPI is only
 // needed for the logical fallback and compatibility with 0.8 peers.
@@ -16,6 +17,7 @@ type display struct {
 	gain      int  // thousandths, incoming pointer only
 	gestures  byte // buttons whose drags are gestures rather than motion
 	panel     panelSize
+	group     *screenSet
 }
 
 func newDisplay(w, h, dpi, gain int, gestures byte) display {
@@ -111,7 +113,10 @@ func (s edgeSide) components(m display, p, move vector) (float64, float64, float
 	}
 }
 
-type landing struct{ ratio, inset int }
+type landing struct {
+	ratio, inset int
+	absolute     *vector
+}
 
 func (a arrangement) land(along, normal, tangent float64) (landing, bool) {
 	target, ok := a.project(along)
@@ -135,10 +140,13 @@ func (a arrangement) land(along, normal, tangent float64) (landing, bool) {
 	if a.side >= topEdge {
 		depth = a.there.h
 	}
-	return landing{edgeRatio(int(math.Round(target+tangent*tangentScale)), span),
-		min(depth-1, max(0, int(math.Round(normal*normalScale))))}, true
+	return landing{ratio: edgeRatio(int(math.Round(target+tangent*tangentScale)), span),
+		inset: min(depth-1, max(0, int(math.Round(normal*normalScale))))}, true
 }
 func (l landing) point(m display, side edgeSide) vector {
+	if l.absolute != nil {
+		return *l.absolute
+	}
 	x, y := side.point(edgeRow(l.ratio, side.span(m.w, m.h)), l.inset, m.w, m.h)
 	return vector{float64(x), float64(y)}
 }
@@ -214,6 +222,15 @@ func (d *duplex) refreshDisplay() error {
 		return nil
 	}
 	m := d.screen.display()
+	if !d.screens {
+		m = m.single()
+	}
+	if !m.validGroup() {
+		return errDisplay
+	}
+	if d.here.group != nil && m.group != nil && slices.Equal(d.here.group.rects, m.group.rects) {
+		m.group = d.here.group
+	}
 	if !d.calibratable {
 		m.panel = panelSize{}
 	}
@@ -221,13 +238,15 @@ func (d *duplex) refreshDisplay() error {
 		return errDisplay
 	}
 	if d.here != m {
-		if d.here.valid() && (d.here.w != m.w || d.here.h != m.h || d.here.dpi != m.dpi || d.here.panel != m.panel) {
+		if d.here.valid() && (d.here.w != m.w || d.here.h != m.h || d.here.dpi != m.dpi || d.here.panel != m.panel || d.here.group != m.group) {
 			return errDisplay // begin a fresh session after a monitor change
 		}
 		if d.calibratable && !d.here.valid() {
+			m.sendScreens(d.emit)
 			d.emit(panelPacket(m.panel))
 		}
 		d.here = m
+		d.rebuildMap()
 		d.emit(m.packet())
 	}
 	return nil
@@ -239,6 +258,12 @@ func (d *duplex) crossing(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
 	}
 	if !d.seamless {
 		return d.side.crossing(armed, x, y, dx, dy, w, h)
+	}
+	if d.mapSet != nil {
+		if w != d.here.primary().Dx() || h != d.here.primary().Dy() {
+			return 0, false
+		}
+		return 0, d.mapSet.cross(&d.path, x, y, dx, dy)
 	}
 	if !d.arrangement.ready() || w != d.here.w || h != d.here.h || x < 0 || y < 0 || x >= w || y >= h {
 		return 0, false
@@ -278,7 +303,13 @@ func (d *duplex) routeMouse(p frame) {
 	dx, dy := int(int16(le.Uint16(p[2:]))), int(int16(le.Uint16(p[4:])))
 	if (dx != 0 || dy != 0) && t.gesture == 0 {
 		x, y := t.at.pixels()
-		end, back := t.advance(d.arrangement, dx, dy, p[1])
+		var end landing
+		var back bool
+		if d.mapSet != nil {
+			end, back = d.mapSet.advance(t, dx, dy, d.there.gain, p[1])
+		} else {
+			end, back = t.advance(d.arrangement, dx, dy, p[1])
+		}
 		if nx, ny := t.at.pixels(); nx != x || ny != y {
 			d.sendPoint()
 		}

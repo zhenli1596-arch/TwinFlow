@@ -48,7 +48,7 @@ func TestDuplex(t *testing.T) {
 			}
 			b, p, enabled, err := negotiatePeer(ctx, connectionResult{c: c.(*tls.Conn), hello: hello, rec: bond{Role: dialRole}}, false, peer, 0, nil)
 			a := <-resultCh
-			if !a.enabled.seamless || !enabled.seamless || !enabled.calibratable || !a.enabled.calibratable || b.Shift != -183 || b.Sizes != (calibration{238, 270}) || a.err != nil || err != nil || a.p != peer || p != local || a.b.Side.opposite() != b.Side {
+			if !enabled.screens || !a.enabled.screens || !a.enabled.seamless || !enabled.seamless || !enabled.calibratable || !a.enabled.calibratable || b.Shift != -183 || b.Sizes != (calibration{238, 270}) || a.err != nil || err != nil || a.p != peer || p != local || a.b.Side.opposite() != b.Side {
 				t.Fatal(a.err, err, a.p, p)
 			}
 			var screens [2]testScreen

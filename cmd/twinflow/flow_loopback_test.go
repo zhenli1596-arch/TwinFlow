@@ -81,7 +81,7 @@ func TestLoopback(t *testing.T) {
 			case <-ctx.Done():
 				return false
 			}
-		}, func(_ context.Context, b bond) error { writes++; saved = b; return nil })
+		}, func(_ context.Context, b bond) error { writes++; saved = b; return nil }, net.Dialer{Timeout: 4 * time.Second})
 		if r.err != nil {
 			t.Fatal(r.err)
 		}

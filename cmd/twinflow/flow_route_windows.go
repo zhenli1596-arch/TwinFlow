@@ -99,6 +99,15 @@ func stopRoute() {
 	win("PostMessageW", ui.window, wmTrayRefresh, 0, 0)
 }
 
+// Keep the hidden cursor and badge on the originating monitor even
+// when its coordinates are negative or it sits above the primary.
+func routeAnchor() (int, int, bool) {
+	if connected == nil || connected.mapSet == nil || !connected.path.known {
+		return 0, 0, false
+	}
+	x, y := connected.here.native(connected.path.previous.pixels())
+	return x, y, true
+}
 func startRoute(row int32, height int) bool {
 	if !canHandOff() {
 		return false
@@ -114,6 +123,17 @@ func startRoute(row int32, height int) bool {
 	x, y := neighbour().point(int(row), 0, w, h)
 	x = max(0, min(w-bw, x-bw/2))
 	y = max(0, min(h-bh, y-bh/2))
+	if ax, ay, ok := routeAnchor(); ok {
+		o := connected.here.primary().Min
+		for _, r := range connected.mapSet.home.native {
+			r = r.Sub(o)
+			if ax >= r.Min.X && ay >= r.Min.Y && ax < r.Max.X && ay < r.Max.Y {
+				x = max(r.Min.X, min(r.Max.X-bw, ax-bw/2))
+				y = max(r.Min.Y, min(r.Max.Y-bh, ay-bh/2))
+				break
+			}
+		}
+	}
 	if win("SetWindowPos", hwnd, ^uintptr(0), uintptr(x), uintptr(y), uintptr(bw), uintptr(bh), 0x50) == 0 {
 		return false
 	}

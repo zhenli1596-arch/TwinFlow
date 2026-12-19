@@ -37,7 +37,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "CGEvent check failed:", int(result))
 			os.Exit(1)
 		}
-		fmt.Println("CGEvent OK: constant pointer speed, click, drag, wheel direction, trackpad bypass, four edges, pointer return, Mac key translation, Ctrl/Win swap, copy/paste, key repeat, release and disconnect. No events posted.")
+		fmt.Println("CGEvent OK: constant pointer speed, click, drag, wheel direction, trackpad bypass, four edges, negative display coordinates, pointer return, Mac key translation, Ctrl/Win swap, copy/paste, key repeat, release and disconnect. No events posted.")
 		return
 	}
 	C.runApp()
@@ -78,6 +78,22 @@ func forgetDevice() C.int {
 	return 1
 }
 
+//export hardwareMode
+func hardwareMode() C.int {
+	if physicalOnly() {
+		return 1
+	}
+	return 0
+}
+
+//export changeHardwareMode
+func changeHardwareMode(mode C.int) C.int {
+	if setPhysicalOnly(mode != 0) != nil {
+		return 0
+	}
+	return 1
+}
+
 //export startShare
 func startShare(id C.int, addr *C.char) {
 	q := quartz(id)
@@ -97,7 +113,10 @@ func startShare(id C.int, addr *C.char) {
 	for _, n := range targets() {
 		ips = append(ips, n.IP.String())
 	}
-	q.status(msg + "\n本机 IPv4   " + strings.Join(ips, "   "))
+	if len(ips) > 0 {
+		msg += "\n本机 IPv4   " + strings.Join(ips, "   ")
+	}
+	q.status(msg)
 	startNetwork(peerUI{
 		platform: macOS, enqueue: macUI, ask: q.confirm,
 		status: func(b bond, msg string, finished bool) {
@@ -112,7 +131,9 @@ func startShare(id C.int, addr *C.char) {
 		online: func(b bond, d *duplex) desktop {
 			name := C.CString(b.Name)
 			defer C.free(unsafe.Pointer(name))
-			if C.connectScreen(id, C.int(d.peer), name) == 0 {
+			adapter := C.CString(connected.adapter)
+			defer C.free(unsafe.Pointer(adapter))
+			if C.connectScreen(id, C.int(d.peer), name, adapter) == 0 {
 				return nil
 			}
 			return q
@@ -190,15 +211,25 @@ func (q quartz) post(op int, v uint64) error {
 	}
 	return nil
 }
-func (l landing) packed() uint64       { return uint64(l.ratio) | uint64(l.inset)<<16 }
-func (q quartz) enter(l landing) error { return q.post(1, l.packed()) }
-func (q quartz) moveTo(x, y int) error { return q.post(8, uint64(x)|uint64(y)<<16) }
+func (l landing) packed() uint64 { return uint64(l.ratio) | uint64(l.inset)<<16 }
+
+// The wire uses normalized coordinates; Quartz accepts signed global points.
+func quartzPoint(x, y int) uint64 {
+	x, y = connected.here.native(x, y)
+	return uint64(uint32(x)) | uint64(uint32(y))<<32
+}
+func (q quartz) enter(l landing) error {
+	if l.absolute != nil {
+		return q.post(9, quartzPoint(l.absolute.pixels()))
+	}
+	return q.post(1, l.packed())
+}
+func (q quartz) moveTo(x, y int) error { return q.post(8, quartzPoint(x, y)) }
 func (q quartz) display() display {
 	var w, h, g, mask C.int
 	C.localDisplay(&w, &h, &g, &mask)
 	m := newDisplay(int(w), int(h), 96, int(g), byte(mask))
-	m.panel = detectedPanel(m.w, m.h)
-	return m
+	return m.detectScreens()
 }
 
 //export refreshMacDisplay
@@ -220,7 +251,13 @@ func (q quartz) report(key bool, b []byte) error {
 	}
 	return q.post(3, le.Uint64(a[:]))
 }
-func (q quartz) home(l landing)       { _ = q.post(5, l.packed()) }
+func (q quartz) home(l landing) {
+	if l.absolute != nil {
+		_ = q.post(10, quartzPoint(l.absolute.pixels()))
+		return
+	}
+	_ = q.post(5, l.packed())
+}
 func (q quartz) placed(side edgeSide) { _ = q.post(6, uint64(side)) }
 func (q quartz) scrollPixels(v, h int16) error {
 	return q.post(7, uint64(uint16(v))|uint64(uint16(h))<<16)
@@ -413,7 +450,7 @@ func layoutSheetEvent(op C.int, px, py C.double, out *C.LayoutPreview) C.int {
 		}
 		return 1
 	case 8: // offline preview
-		sheet.plan = previewArrangement()
+		sheet.plan = previewGroups()
 	}
 	if !sheet.plan.ready() {
 		return 0
@@ -421,7 +458,24 @@ func layoutSheetEvent(op C.int, px, py C.double, out *C.LayoutPreview) C.int {
 	if out != nil {
 		a := sheet.plan
 		g := a.diagram(box)
-		*out = C.LayoutPreview{fromX: C.double(g.from.x), fromY: C.double(g.from.y), toX: C.double(g.to.x), toY: C.double(g.to.y)}
+		*out = C.LayoutPreview{}
+		parts, lines := g.parts(a)
+		if len(parts) > len(out.tiles) || len(lines) > len(out.lines) {
+			return 0
+		}
+		out.count, out.joins = C.int(len(parts)), C.int(len(lines))
+		for i, r := range parts {
+			v := &out.tiles[i]
+			v.x, v.y, v.width, v.height = C.double(r.x), C.double(r.y), C.double(r.w), C.double(r.h)
+			v.number = C.int(r.number)
+			if r.peer {
+				v.peer = 1
+			}
+		}
+		for i, l := range lines {
+			v := &out.lines[i]
+			v.fromX, v.fromY, v.toX, v.toY = C.double(l.from.x), C.double(l.from.y), C.double(l.to.x), C.double(l.to.y)
+		}
 		if a.calibratable {
 			out.canCalibrate = 1
 		}

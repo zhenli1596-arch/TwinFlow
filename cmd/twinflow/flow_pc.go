@@ -104,13 +104,20 @@ func (kb *pcKeyboard) tick(now time.Time) bool {
 type pcMouse struct {
 	x, y, w, h int
 	buttons    byte
+	virtual    bool
 	side       edgeSide
 	inject     func(flags uint32, x, y, data int) bool
 }
 
 func (m *pcMouse) move(x, y int) error {
 	m.x, m.y = min(m.w-1, max(0, x)), min(m.h-1, max(0, y))
-	if !m.inject(0x8001, edgeRatio(m.x, m.w), edgeRatio(m.y, m.h), 0) {
+	flags := uint32(0x8001)
+	ax, ay := edgeRatio(m.x, m.w), edgeRatio(m.y, m.h)
+	if m.virtual {
+		flags |= 0x4000 // MOUSEEVENTF_VIRTUALDESK
+		ax, ay = (m.x*65536+32768)/m.w, (m.y*65536+32768)/m.h
+	}
+	if !m.inject(flags, ax, ay, 0) {
 		return errors.New("无法移动 Windows 指针")
 	}
 	return nil

@@ -12,8 +12,8 @@
 - (void)resetCursorRects {
     LayoutPreview v;
     if(!layoutSheetEvent(0,0,0,&v))return;
-    for(int i=0;i<2;i++){
-        LayoutScreen r=v.screens[i];
+    for(int j=0;j<v.count;j++){
+        struct LayoutTile r=v.tiles[j];
         [self addCursorRect:NSMakeRect(r.x,r.y,r.width,r.height) cursor:NSCursor.openHandCursor];
     }
 }
@@ -53,6 +53,7 @@
     }
     layoutSheetEvent(0,0,0,&v);
     self.note.stringValue=!v.canCalibrate?@"当前按桌面比例排列。两端升级到 0.9 后可校准显示器尺寸。":
+        v.count>2?@"按系统排列整组拖动。主屏英寸数用于缩放整组，留空使用自动值。":
         v.physical?@"按实际宽高排列。可填入显示器的标称英寸数，留空使用自动值。":
         @"尺寸不全，暂按桌面比例排列。请补填未识别的显示器尺寸。";
     [self.window invalidateCursorRectsForView:self];
@@ -69,19 +70,23 @@
     [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:12 yRadius:12] fill];
     LayoutPreview v;
     if(!layoutSheetEvent(0,0,0,&v))return;
-    for(int i=0;i<2;i++){
+    for(int j=0;j<v.count;j++){
+        struct LayoutTile part=v.tiles[j];
+        int i=part.peer;
         LayoutScreen screen=v.screens[i];
-        NSRect r=NSMakeRect(screen.x,screen.y,screen.width,screen.height);
+        NSRect r=NSMakeRect(part.x,part.y,part.width,part.height);
+        if(r.size.width<2||r.size.height<2)continue;
         NSBezierPath *tile=[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(r,1,1) xRadius:7 yRadius:7];
         NSColor *accent=NSColor.systemBlueColor;
         [(i?[accent colorWithAlphaComponent:0.14]:accent) setFill];
         [tile fill];
         [[accent colorWithAlphaComponent:.55] setStroke];[tile stroke];
         NSColor *ink=i?NSColor.labelColor:NSColor.whiteColor;
-        BOOL details=r.size.width>=(v.physical?122:104) && r.size.height>=58;
-        if(r.size.width<36 || r.size.height<23)continue;
+        BOOL details=v.count==2 && r.size.width>=(v.physical?122:104) && r.size.height>=58;
+        if(r.size.width<18 || r.size.height<23)continue;
         for(int line=0;line<=(int)details;line++){
             NSString *s=i?@"对方":@"本机";
+            if(v.count>2)s=[NSString stringWithFormat:@"%@%d",r.size.width<52?@"":s,part.number];
             if(line)s=[NSString stringWithFormat:v.physical?@"%.1f × %.1f 厘米":@"%.0f × %.0f",screen.labelWidth,screen.labelHeight];
             NSFont *font=line?[NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular]:
                 [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
@@ -91,7 +96,11 @@
         }
     }
     NSBezierPath *line=[NSBezierPath bezierPath];
-    [line moveToPoint:NSMakePoint(v.fromX,v.fromY)];[line lineToPoint:NSMakePoint(v.toX,v.toY)];
+    for(int j=0;j<v.joins;j++){
+        struct LayoutLine join=v.lines[j];
+        [line moveToPoint:NSMakePoint(join.fromX,join.fromY)];
+        [line lineToPoint:NSMakePoint(join.toX,join.toY)];
+    }
     line.lineCapStyle=NSLineCapStyleRound;line.lineWidth=5;
     [NSColor.systemGreenColor setStroke];[line stroke];
 }
@@ -123,7 +132,7 @@ static NSPanel *makeLayoutSheet(id target){
     NSMutableArray *fields=[NSMutableArray array];
     for(int i=0;i<2;i++){
         CGFloat x=22+i*188;
-        NSString *caption=i?@"对方（英寸）":@"本机（英寸）";
+        NSString *caption=v.count>2?(i?@"对方主屏":@"本机主屏"):(i?@"对方（英寸）":@"本机（英寸）");
         NSTextField *name=[NSTextField labelWithString:caption];
         name.frame=NSMakeRect(x,102,84,19);[base addSubview:name];
         NSTextField *field=[[NSTextField alloc]initWithFrame:NSMakeRect(x+80,99,94,25)];

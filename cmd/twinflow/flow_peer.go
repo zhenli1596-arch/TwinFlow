@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -31,6 +32,7 @@ type peerRun struct {
 	cancel context.CancelFunc
 }
 type peerLink struct {
+	adapter string
 	duplex
 	buttons chan struct{}
 	cancel  context.CancelFunc
@@ -144,7 +146,8 @@ func (a *peerRun) watch(target string) {
 		}
 		b, _ = loadBond()
 		// Only authenticated, previously approved devices auto-reconnect.
-		finished := errors.Is(err, rejected) || len(b.Key) == 0
+		waiting := errors.Is(err, errNoLAN) || errors.Is(err, errNoHardware)
+		finished := errors.Is(err, rejected) || (len(b.Key) == 0 && !waiting)
 		msg := "连接已断开，等待对方重新上线…"
 		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
 			if _, isNet := err.(net.Error); !isNet {
@@ -155,7 +158,9 @@ func (a *peerRun) watch(target string) {
 		if finished {
 			return
 		}
-		target = ""
+		if !waiting {
+			target = ""
+		}
 		select {
 		case <-a.ctx.Done():
 			return
@@ -167,20 +172,63 @@ func (a *peerRun) watch(target string) {
 func (a *peerRun) listen(b bond) connectionResult {
 	ctx, cancel := context.WithCancel(a.ctx)
 	defer cancel()
-	ln, err := net.Listen("tcp4", ":"+port)
-	if err != nil {
-		return connectionResult{err: errors.New("无法监听 49381，请检查是否已打开另一份程序")}
-	}
-	defer ln.Close()
-	defer context.AfterFunc(ctx, func() { ln.Close() })()
-	go announce(ctx, b)
-	for ctx.Err() == nil {
-		raw, err := ln.Accept()
-		if err != nil {
-			return connectionResult{err: err}
+	nets := targets()
+	if len(nets) == 0 {
+		if physicalOnly() {
+			return connectionResult{err: errNoHardware}
 		}
+		return connectionResult{err: errNoLAN}
+	}
+	incoming := make(chan acceptedSocket)
+	var listening []lanAdapter
+	// Changing policy cancels the previous listeners asynchronously.
+	// Give their Close callbacks time to release the port before failing.
+	for attempt := 0; attempt < 2 && len(listening) == 0; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return connectionResult{err: ctx.Err()}
+			case <-time.After(150 * time.Millisecond):
+			}
+		}
+		for _, n := range nets {
+			ln, e := n.listen(ctx, port)
+			if e != nil {
+				continue
+			}
+			listening = append(listening, n)
+			go n.serve(ctx, ln, incoming)
+		}
+	}
+	if len(listening) == 0 {
+		return connectionResult{err: errors.New("无法在可用网卡上监听 49381，请检查是否已打开另一份程序")}
+	}
+	announceCtx, stopAnnounce := context.WithCancel(ctx)
+	defer stopAnnounce()
+	go announce(announceCtx, b, listening)
+	tick := time.NewTicker(3 * time.Second)
+	defer tick.Stop()
+	var deadline <-chan time.Time
+	for ctx.Err() == nil {
+		var in acceptedSocket
+		select {
+		case <-ctx.Done():
+			return connectionResult{err: ctx.Err()}
+		case <-deadline:
+			return connectionResult{err: errors.New("等待对方重新连接…")}
+		case <-tick.C:
+			if deadline == nil && !slices.EqualFunc(nets, targets(), lanAdapter.same) {
+				return connectionResult{err: errNoLAN}
+			}
+			continue
+		case in = <-incoming:
+		}
+		if in.err != nil {
+			return connectionResult{err: in.err}
+		}
+		raw := in.raw
 		src := raw.RemoteAddr().(*net.TCPAddr).IP
-		if !lan(raw.LocalAddr().(*net.TCPAddr).IP) || !neighbors(src, targets()) {
+		if !raw.LocalAddr().(*net.TCPAddr).IP.Equal(in.nic.IP) || !in.nic.accepts(src, in.nic.index) || !in.nic.current() {
 			raw.Close()
 			continue
 		}
@@ -197,7 +245,8 @@ func (a *peerRun) listen(b bond) connectionResult {
 			a.update(next, "配对成功，正在连接…", false)
 			// The new peer already has our address. Keep the listening
 			// socket open across pairing and the authenticated reconnect.
-			ln.(*net.TCPListener).SetDeadline(time.Now().Add(8 * time.Second))
+			stopAnnounce()
+			deadline = time.After(8 * time.Second)
 			continue
 		}
 		c := tls.Server(raw, linkTLS(b.Key, true))
@@ -207,7 +256,7 @@ func (a *peerRun) listen(b bond) connectionResult {
 			continue
 		}
 		b.Address = src.String()
-		return connectionResult{c: c, rec: b}
+		return connectionResult{c: c, rec: b, nic: in.nic}
 	}
 	return connectionResult{err: ctx.Err()}
 }
@@ -217,11 +266,12 @@ const duplexProtocol = 4
 // Feature bits in the reserved last byte of the v4 hello.
 const layoutFeature = 1
 const sizeFeature = 2
+const screensFeature = 4
 
-type layoutSupport struct{ seamless, calibratable bool }
+type layoutSupport struct{ seamless, calibratable, screens bool }
 
 func greet(os platform, b bond, port int) frame {
-	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature}
+	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature | screensFeature}
 	if port >= 1024 {
 		le.PutUint16(f[1:], uint16(port))
 		f[3] = clipProtocol
@@ -295,7 +345,8 @@ func negotiatePeer(ctx context.Context, r connectionResult, server bool, os plat
 	}
 	// A 0.7 peer ignores the feature byte and must not receive new frames.
 	seamless := other[8]&layoutFeature != 0
-	support := layoutSupport{seamless, seamless && other[8]&sizeFeature != 0}
+	support := layoutSupport{seamless: seamless, calibratable: seamless && other[8]&sizeFeature != 0}
+	support.screens = support.calibratable && other[8]&screensFeature != 0
 	if !support.calibratable || !b.Sizes.valid() {
 		b.Sizes = calibration{}
 	}
@@ -327,10 +378,29 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 	c := r.c
 	defer c.NetConn().Close()
 	defer context.AfterFunc(ctx, func() { c.NetConn().Close() })()
+	nic := r.nic
+	if !nic.IP.Equal(c.LocalAddr().(*net.TCPAddr).IP) || !nic.current() {
+		return errNoLAN
+	}
+	go func() {
+		tick := time.NewTicker(3 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if !nic.current() {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
 	var listener *net.TCPListener
 	port := 0
 	if server {
-		listener, _ = net.ListenTCP("tcp4", &net.TCPAddr{IP: c.LocalAddr().(*net.TCPAddr).IP})
+		listener, _ = nic.listen(ctx, "0")
 		if listener != nil {
 			defer listener.Close()
 			port = listener.Addr().(*net.TCPAddr).Port
@@ -352,11 +422,11 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 		return err
 	}
 	out := make(chan frame, 512)
-	l := &peerLink{buttons: make(chan struct{}, 1), cancel: cancel}
+	l := &peerLink{adapter: nic.label(), buttons: make(chan struct{}, 1), cancel: cancel}
 	if !support.seamless {
 		rec.Shift = 0
 	}
-	l.duplex = duplex{server: server, peer: other, seamless: support.seamless,
+	l.duplex = duplex{server: server, peer: other, seamless: support.seamless, screens: support.screens,
 		arrangement: arrangement{alignment: alignment{rec.Side, rec.Shift, rec.Sizes}, calibratable: support.calibratable},
 		emit: func(p frame) {
 			select {
@@ -415,7 +485,7 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 		})
 	}
 	if server && listener != nil || !server && r.hello[3] == clipProtocol && le.Uint16(r.hello[1:]) >= 1024 {
-		go runClipboard(ctx, c, listener, r.hello, rec.Key, l.buttons, show)
+		go runClipboard(ctx, c, nic, listener, r.hello, rec.Key, l.buttons, show)
 	} else {
 		show(clipUnsupported)
 	}
@@ -435,11 +505,12 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 	}
 }
 
-func runClipboard(ctx context.Context, control *tls.Conn, ln *net.TCPListener, hello frame, pairKey []byte, buttons chan struct{}, show func(clipView)) {
+func runClipboard(ctx context.Context, control *tls.Conn, nic lanAdapter, ln *net.TCPListener, hello frame, pairKey []byte, buttons chan struct{}, show func(clipView)) {
 	peer := control.RemoteAddr().(*net.TCPAddr).IP
 	key := clipKey(control)
 	addr := net.JoinHostPort(peer.String(), strconv.Itoa(int(le.Uint16(hello[1:]))))
-	dial := tls.Dialer{NetDialer: &net.Dialer{Timeout: 5 * time.Second}, Config: secure(key, false)}
+	d := nic.tcpDialer(5 * time.Second)
+	dial := tls.Dialer{NetDialer: &d, Config: secure(key, false)}
 	if ln != nil {
 		defer context.AfterFunc(ctx, func() { ln.Close() })()
 	}

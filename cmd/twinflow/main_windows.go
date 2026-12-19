@@ -62,6 +62,7 @@ type remoteRoute struct {
 	valid   func() bool
 	paint   func()
 	side    func() edgeSide
+	anchor  func() (int, int, bool)
 	blocked func() bool
 	cross   func(*bool, int, int, int, int, int, int) (int, bool)
 	send    func(frame)
@@ -121,6 +122,11 @@ func confine(x, y int32) bool {
 }
 func restore(y int) { restoreAt(y, 4) }
 func restoreAt(y, inset int) {
+	w, h := monitorSize()
+	side := neighbour()
+	restorePoint(side.point(edgeRow(y, side.span(w, h)), inset, w, h))
+}
+func restorePoint(x, row int) {
 	if !active {
 		return
 	}
@@ -131,9 +137,6 @@ func restoreAt(y, inset int) {
 	if route != nil {
 		route.stop()
 	}
-	w, h := monitorSize()
-	side := neighbour()
-	x, row := side.point(edgeRow(y, side.span(w, h)), inset, w, h)
 	// Move the confinement rectangle to the return point before releasing it.
 	// Never unhide the cursor in the old parking spot during a focus change.
 	if route != nil || (previous != 0 && win("GetForegroundWindow") == hwnd) {
@@ -193,6 +196,11 @@ func take(row int32) {
 	active = true
 	win("ShowCursor", 0)
 	px, py := side.point(int(row), 2, w, screenH)
+	if route != nil && route.anchor != nil {
+		if ax, ay, ok := route.anchor(); ok {
+			px, py = ax, ay
+		}
+	}
 	if !confine(int32(px), int32(py)) {
 		restore(y)
 		return
@@ -346,7 +354,9 @@ func transmit(c net.Conn, h, gen uintptr, frames <-chan frame) {
 }
 func run() error {
 	runtime.LockOSThread()
-	win("SetProcessDPIAware")
+	if route == nil || win("SetProcessDpiAwarenessContext", ^uintptr(3)) == 0 {
+		win("SetProcessDPIAware")
+	}
 	height = int(win("GetSystemMetrics", 1))
 	if height < 2 {
 		return fmt.Errorf("display unavailable")

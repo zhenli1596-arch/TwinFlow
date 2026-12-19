@@ -1,6 +1,7 @@
 package monitor
 
 import (
+	"image"
 	"syscall"
 	"unsafe"
 )
@@ -8,7 +9,9 @@ import (
 // Active follows each attached adapter to its active monitor interfaces.
 // Keep an entry when EDID is missing so manual calibration is available.
 func Active() []Screen {
-	enum := syscall.NewLazyDLL("user32.dll").NewProc("EnumDisplayDevicesW")
+	user := syscall.NewLazyDLL("user32.dll")
+	enum := user.NewProc("EnumDisplayDevicesW")
+	settings := user.NewProc("EnumDisplaySettingsW")
 	type displayDevice struct {
 		size        uint32
 		name        [32]uint16
@@ -28,6 +31,23 @@ func Active() []Screen {
 		if adapter.flags&active == 0 {
 			continue
 		}
+		// ENUM_CURRENT_SETTINGS reports the system's extended desktop in
+		// physical pixels. Mirrored outputs share a single desktop.
+		var mode struct {
+			name                      [32]uint16
+			spec, driver, size, extra uint16
+			fields                    uint32
+			x, y                      int32
+			rest                      [88]byte
+			w, h                      uint32
+			tail                      [40]byte
+		}
+		mode.size = uint16(unsafe.Sizeof(mode))
+		if ok, _, _ := settings.Call(uintptr(unsafe.Pointer(&adapter.name[0])), 0xffffffff, uintptr(unsafe.Pointer(&mode))); ok == 0 || mode.w < 2 || mode.h < 2 {
+			continue
+		}
+		x, y := int(mode.x), int(mode.y)
+		screen := Screen{Primary: adapter.flags&primary != 0, Bounds: image.Rect(x, y, x+int(mode.w), y+int(mode.h))}
 		for j := uintptr(0); ; j++ {
 			var mon displayDevice
 			mon.size = uint32(unsafe.Sizeof(mon))
@@ -38,12 +58,13 @@ func Active() []Screen {
 			if mon.flags&active == 0 {
 				continue
 			}
-			var size Size
+
 			if mon.id[0] != 0 && mon.id[len(mon.id)-1] == 0 {
-				size = monitorPanel(&mon.id[0])
+				screen.Size = monitorPanel(&mon.id[0])
 			}
-			screens = append(screens, Screen{adapter.flags&primary != 0, size})
+			break
 		}
+		screens = append(screens, screen)
 	}
 	return screens
 }

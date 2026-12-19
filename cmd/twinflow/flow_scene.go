@@ -26,6 +26,7 @@ const (
 	autoSizeID
 	cancelSizeID
 	saveSizeID
+	nicID
 )
 
 // Leave a margin above the taskbar on compact, high-scaling displays.
@@ -59,6 +60,8 @@ func colors(dark bool) appearance {
 }
 
 type panelState struct {
+	Adapter                                                              string
+	PhysicalOnly                                                         bool
 	Plan                                                                 arrangement
 	Calibrating, InvalidSize                                             bool
 	Side                                                                 edgeSide
@@ -139,7 +142,11 @@ var panelDiagram = tile{37, 84, 248, 137}
 var sizeFields = [2]area{{339, 119, 82, 30}, {474, 119, 82, 30}}
 
 func (c *scene) calibrationControls(v panelState, p appearance) {
-	c.text(302, 82, 160, 26, "校准尺寸（英寸）", 15, 600, p.ink, false)
+	title := "校准尺寸（英寸）"
+	if v.Plan.grouped() {
+		title = "校准主屏（英寸）"
+	}
+	c.text(302, 82, 160, 26, title, 15, 600, p.ink, false)
 	c.action(autoSizeID, 473, 82, 83, 26, "恢复自动", true)
 	for i, r := range sizeFields {
 		c.text(r.X-36, r.Y, 36, r.H, []string{"本机", "对方"}[i], 13, 500, p.ink, false)
@@ -164,7 +171,9 @@ func (c *scene) calibrationControls(v panelState, p appearance) {
 func layout(v panelState, dpi int) *scene {
 	p := colors(v.Dark)
 	c := newScene(panelWidth, panelHeight, dpi, p.bg)
-	c.text(26, 17, 330, 38, "跨屏键鼠", 26, 650, p.ink, false)
+	c.text(26, 17, 245, 38, "跨屏键鼠", 26, 650, p.ink, false)
+	c.text(288, 18, 123, 36, "仅用实体网卡", 14, 500, p.ink, true)
+	c.action(nicID, 410, 18, 52, 36, "仅用实体网卡", !v.Receiving && !v.Calibrating && !v.Waiting && v.Pin == "")
 	status := "未连接"
 	fg, bg := p.sub, p.card
 	switch {
@@ -205,23 +214,33 @@ func layout(v panelState, dpi int) *scene {
 		}
 	}
 	g := plan.diagram(panelDiagram)
-	screenTile := func(r tile, peer bool) {
+	screenTile := func(r tile, peer bool, number int) {
 		bg, fg, title := p.button, p.buttonText, "本机"
 		if peer {
 			bg, fg, title = p.soft, p.accent, "对方"
+		}
+		if plan.grouped() {
+			title += fmt.Sprint(number)
+			if r.w < 48 {
+				title = fmt.Sprint(number)
+			}
 		}
 		c.box(r.x, r.y, r.w, r.h, 5, p.edge)
 		if r.w > 2 && r.h > 2 {
 			c.box(r.x+1, r.y+1, r.w-2, r.h-2, 4, bg)
 		}
-		if r.w >= 33 && r.h >= 19 {
+		if r.w >= 18 && r.h >= 19 {
 			c.text(int(r.x), int(r.y+r.h/2)-10, int(r.w), 20, title, 13, 600, fg, true)
 		}
 	}
-	screenTile(g.home, false)
-	screenTile(g.peer, true)
+	parts, lines := g.parts(plan)
+	for _, r := range parts {
+		screenTile(r.tile, r.peer, r.number)
+	}
 	if v.Plan.ready() {
-		c.line(g.from.x, g.from.y, g.to.x, g.to.y, 4, p.green)
+		for _, l := range lines {
+			c.line(l.from.x, l.from.y, l.to.x, l.to.y, 4, p.green)
+		}
 	}
 	if v.Calibrating {
 		c.calibrationControls(v, p)
@@ -252,6 +271,9 @@ func layout(v panelState, dpi int) *scene {
 				tip = "拖动排列，绿线处穿屏，点方向居中"
 			}
 		}
+		if plan.grouped() {
+			tip = "按系统排列整组拖动，绿线处穿屏"
+		}
 		c.text(303, 189, 268, 21, tip, 12, 400, p.sub, false)
 	}
 	subhead := "附近的电脑"
@@ -263,6 +285,9 @@ func layout(v panelState, dpi int) *scene {
 	}
 	if v.Pin != "" {
 		subhead = "请在两台电脑上核对数字"
+	}
+	if v.Connected && v.Adapter != "" {
+		c.text(184, 246, 390, 35, "本机网卡   "+v.Adapter, 13, 400, p.sub, false)
 	}
 	c.text(26, 246, 320, 35, subhead, 15, 600, p.ink, false)
 	if !v.Connected && !v.Waiting && !v.Blocked {
@@ -365,9 +390,13 @@ func button(v panelState, a action, dpi int, hot, down, focus bool) *scene {
 	}
 	c := newScene(a.W, a.H, dpi, base)
 	w, h := float64(a.W), float64(a.H)
-	if a.ID == clipID {
+	if a.ID == clipID || a.ID == nicID {
+		checked := v.Clip.checked()
+		if a.ID == nicID {
+			checked = v.PhysicalOnly
+		}
 		color := p.sub
-		if v.Clip.checked() {
+		if checked {
 			color = p.button
 		}
 		if !a.Enabled {
@@ -375,12 +404,12 @@ func button(v panelState, a action, dpi int, hot, down, focus bool) *scene {
 		}
 		c.box(5, 7, 42, 22, 11, color)
 		x := 31.
-		if !v.Clip.checked() {
+		if !checked {
 			c.box(6.5, 8.5, 39, 19, 9.5, p.hover)
 			x = 9
 		}
 		dot := p.buttonText
-		if !v.Clip.checked() {
+		if !checked {
 			dot = color
 		}
 		if hot {

@@ -65,12 +65,17 @@ func (s *winScreen) placed(side edgeSide) {
 	}
 	redraw()
 }
-func (s *winScreen) home(l landing) { restoreAt(l.ratio, l.inset) }
+func (s *winScreen) home(l landing) {
+	if l.absolute != nil {
+		restorePoint(connected.here.native(l.absolute.pixels()))
+		return
+	}
+	restoreAt(l.ratio, l.inset)
+}
 func (s *winScreen) display() display {
 	w, h := monitorSize()
 	m := newDisplay(w, h, max(96, int(win("GetDpiForSystem"))), 1000, 0)
-	m.panel = detectedPanel(w, h)
-	return m
+	return m.detectScreens()
 }
 func (s *winScreen) moveTo(x, y int) error { return s.mouse.move(x, y) }
 func (s *winScreen) enter(l landing) error {
@@ -87,6 +92,10 @@ func (s *winScreen) enter(l landing) error {
 	ui.Plan = connected.arrangement
 	ui.Receiving = true
 	s.mouse = pcMouse{w: w, h: h, side: ui.Side, inject: pcPointer}
+	if l.absolute != nil && connected.here.group != nil {
+		s.mouse.virtual = true
+		s.mouse.w, s.mouse.h = connected.here.w, connected.here.h
+	}
 	var delay, speed uint32 = 1, 20
 	win("SystemParametersInfoW", 0x16, 0, uintptr(unsafe.Pointer(&delay)), 0)
 	win("SystemParametersInfoW", 0xa, 0, uintptr(unsafe.Pointer(&speed)), 0)
@@ -96,7 +105,11 @@ func (s *winScreen) enter(l landing) error {
 		return errors.New("键盘计时器不可用")
 	}
 	ui.Status = "对方正在控制这台电脑。可从托盘断开连接。"
-	err := s.mouse.move(ui.Side.point(edgeRow(l.ratio, ui.Side.span(w, h)), l.inset, w, h))
+	x, y := ui.Side.point(edgeRow(l.ratio, ui.Side.span(w, h)), l.inset, w, h)
+	if l.absolute != nil {
+		x, y = l.absolute.pixels()
+	}
+	err := s.mouse.move(x, y)
 	queuePanelRefresh()
 	return err
 }
