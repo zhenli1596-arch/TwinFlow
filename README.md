@@ -1,4 +1,4 @@
-# TwinFlow 0.10.0 正式版
+# TwinFlow 0.10.1 正式版
 
 [使用说明](macos/TwinFlow-使用说明.txt) · [构建与离线测试](#构建与离线测试)
 
@@ -25,6 +25,14 @@
 2. 连接后在 Mac 点「排列屏幕…」或在 Windows 直接拖动窗口中的任意一块屏幕。同一电脑上的各块屏幕沿用系统排列，拖动任一块会移动整组。两组自动贴合，绿线标出所有可穿过的相接外边缘。Mac 点「完成」或 Windows 松开鼠标，另一端同步保存。也可选择左、右、上、下把对方屏幕居中对齐。不同系统默认 Mac 在左，同系统默认首次接受配对的一方在左。TCP 连接角色随配对记录保存，双方都可以发起跨屏。
 3. 松开按键和鼠标按钮，从任一相接的外边缘移出。同一电脑上的屏幕可照常互相移动。移回或在发起控制的键盘按 F12 即可归还。Mac 上可能需要 Fn + F12。两端同时越界时由首次接受配对的一端优先。锁屏、休眠或断开时结束控制。Windows 发送期间切换本机前台窗口也会归还控制。
 4. Windows 最小化或点「×」收至托盘，Mac 关闭窗口后留在菜单栏。手动断开或停止共享可暂停连接。完全退出后停止监听及同步。无开机启动项。
+
+### Mac 设置
+
+Mac 设置窗口的侧栏显示连接状态，底部可检查更新。关掉窗口后，点菜单栏图标中的「TwinFlow 设置…」可重新打开。
+
+- 「设备与屏幕」用于连接电脑、核对配对码、调整屏幕位置和管理共享选项。连接后，屏幕图显示已保存的排列，绿线标出可穿过的边缘。点「排列屏幕…」编辑，点「完成」才同步保存。
+- 「鼠标」用于开关本地增强、调整跨屏指针速度和滚轮手感。
+- 「按键与手势」用于设置跨系统修饰键、中键和两个侧键的操作。
 
 ### 本机网卡
 
@@ -90,6 +98,8 @@ clang -std=c11 -Wall -Werror macos/test_motion.c -o /tmp/twinflow-test && /tmp/t
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --preview > /tmp/twinflow-preview.png
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --preview --layout-view > /tmp/twinflow-layout.png
 ```
+
+Mac 的 `--preview` 可加 `--linked-view`、`--groups-view`、`--pair-view`、`--mouse-view`、`--keys-view` 或 `--layout-view`，加 `--dark` 可检查深色外观。预览使用示例设备，检查侧栏切换和控件点击区域，将 PNG 写入标准输出。预览不会启动共享或更改设置。
 
 如需离线检查 Windows 布局，在 Mac 运行以下命令。输出使用示例设备，不访问真实键鼠。
 

@@ -13,7 +13,12 @@ static BOOL sharing,local,remote,sending,linked,peerMac;
 static int side=2,armed;
 static NSString *peerName;
 static NSPopUpButton *layoutChoice;
-static NSButton *findPeer,*arrangeButton,*networkCheck;
+static NSButton *findPeer,*arrangeButton;
+static NSSwitch *networkCheck,*clip;
+static NSButton *cancelClip;
+static NSTextField *deviceName,*clipInfo;
+static void refreshConnection(void);
+static void showDevices(void);
 static NSTextField *adapterInfo;
 static NSPanel *layoutSheet;
 static void closeLayoutSheet(BOOL apply);
@@ -22,25 +27,20 @@ static void returnHome(int ratio,int inset);
 static void showDirection(void);
 
 void enqueueUI(void){dispatch_async(dispatch_get_main_queue(),^{macDispatch();});}
-static NSTextField *info,*localInfo,*pairHint;
-static NSButton *approve,*deny,*forget,*clip;
+static NSTextField *info,*localInfo;
+static NSButton *approve,*deny,*forget;
 static int pairToken;
 static void pairingUI(NSString *msg,int token){
     approve.hidden=deny.hidden=!msg;
     networkCheck.enabled=!msg&&!sending&&!remote;
     findPeer.enabled=!msg&&!linked&&(preview||bondState()==0);
-    info.frame=NSMakeRect(24,518,msg?321:510,40);
-    info.font=[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
-    info.textColor=NSColor.secondaryLabelColor;
     if(msg){
         pairToken=token;
-        pairHint.stringValue=@"请核对两端数字。确认后，两台电脑可互相控制键盘和鼠标。";
-        NSMutableAttributedString *s=[[NSMutableAttributedString alloc] initWithString:msg attributes:@{NSFontAttributeName:info.font,NSForegroundColorAttributeName:NSColor.labelColor}];
-        [s addAttributes:@{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:20 weight:NSFontWeightSemibold],NSForegroundColorAttributeName:NSColor.controlAccentColor} range:NSMakeRange(0,9)];
-        info.attributedStringValue=s;
-    }else{
-        pairHint.stringValue=@"配对后，打开两端应用即可自动重连。";
+        deviceName.stringValue=msg;
+        info.stringValue=@"两端数字一致再确认。配对后，两台电脑可互相控制键鼠。";
+        showDevices();
     }
+    refreshConnection();
 }
 void promptPair(int id,int token,const char *text){
     @autoreleasepool{
@@ -360,6 +360,7 @@ static void resetRemote(void){
     keyboard(empty);mouse(empty,true);
     memset(axes[1],0,sizeof axes[1]);remote=NO;
 }
+#import "flow_settings.h"
 #import "flow_source.h"
 #import "flow_layout.h"
 
@@ -583,7 +584,7 @@ int deliver(int id,int op,uint64_t data){
 void statusText(int id,const char *text){
     @autoreleasepool{
         NSString *s=[NSString stringWithUTF8String:text];
-        dispatch_async(dispatch_get_main_queue(),^{if(session==id)info.stringValue=s;});
+        dispatch_async(dispatch_get_main_queue(),^{if(session==id&&approve.hidden)info.stringValue=s;});
     }
 }
 
@@ -638,9 +639,11 @@ static BOOL enableLocal(BOOL enable){
 
 static void setClip(int enabled,int checked,NSString *message){
     clip.enabled=enabled;
-    clip.title=checked<0?@"取消同步请求":@"双向剪贴板";
+    cancelClip.hidden=checked>=0;
+    cancelClip.enabled=enabled;
+    clip.hidden=checked<0;
     clip.state=checked>0?NSControlStateValueOn:NSControlStateValueOff;
-    pairHint.stringValue=message;
+    clipInfo.stringValue=checked<0?@"正在等待对方同意同步请求。":message;
 }
 void clipStatus(int id,int enabled,int checked,const char *message){
     @autoreleasepool{
@@ -768,7 +771,11 @@ void finishUpdate(void){
 @interface Controller:NSObject<NSApplicationDelegate>
 - (void)start:(id)sender;
 - (void)selectNearby:(NSMenuItem*)sender;
+- (void)refreshConnection;
+- (void)selectPage:(NSInteger)page;
 @end
+static void refreshConnection(void){[(Controller*)NSApp.delegate refreshConnection];}
+static void showDevices(void){[(Controller*)NSApp.delegate selectPage:0];}
 void sharingEnded(int id,const char *msg){
     if(session==id&&sharing){
         [(Controller*)NSApp.delegate start:nil];
@@ -807,34 +814,29 @@ static NSString *flowOptionKey(int i){
     NSWindow *window;
     NSStatusItem *item;
     NSTextField *values[3];
-    NSButton *start,*toggle;
+    NSButton *start;
+    NSSwitch *toggle;
+    TFNavButton *sections[3];
+    TFPane *pages[3];
+    TFOverview *overview;
+    NSTextField *connectionState,*statusDot,*positionTitle;
+    NSTextField *pairingNote;
     BOOL resumeSharing,asleep,locked;
     NSView *view;
-}
-- (NSTextField*)label:(NSString*)text x:(int)x y:(int)y size:(int)n {
-    NSTextField *l=[NSTextField labelWithString:text];
-    l.frame=NSMakeRect(x,y,546-x,n+7);
-    l.font=[NSFont systemFontOfSize:n weight:n>=15?NSFontWeightSemibold:NSFontWeightRegular];
-    if(n<=12)l.textColor=NSColor.secondaryLabelColor;
-    [view addSubview:l];return l;
-}
-- (NSButton*)button:(NSString*)s x:(int)x y:(int)y action:(SEL)sel check:(BOOL)c {
-    NSButton *b=c?[NSButton checkboxWithTitle:s target:self action:sel]:[NSButton buttonWithTitle:s target:self action:sel];
-    [b sizeToFit];[b setFrameOrigin:NSMakePoint(x,y)];[view addSubview:b];return b;
-}
-- (void)line:(int)y {
-    NSBox *b=[[NSBox alloc]initWithFrame:NSMakeRect(24,y,512,1)];b.boxType=NSBoxSeparator;[view addSubview:b];
 }
 - (void)show:(id)sender {
     [NSApp activateIgnoringOtherApps:YES];[window makeKeyAndOrderFront:nil];
 }
-- (void)changeKeyboard:(NSButton*)sender {
+- (void)changeKeyboard:(NSSwitch*)sender {
     swapCtrlWin=sender.state==NSControlStateValueOn;
     if(!preview)[NSUserDefaults.standardUserDefaults setBool:swapCtrlWin forKey:@"swapCtrlWin"];
 }
 - (void)change:(NSControl*)sender {
     int i=(int)sender.tag;
-    double value=i>=6?[(NSPopUpButton*)sender indexOfSelectedItem]:sender.doubleValue;
+    double value;
+    if(i>=6)value=[(NSPopUpButton*)sender indexOfSelectedItem];
+    else if(i==4)value=[(NSSwitch*)sender state];
+    else value=sender.doubleValue;
     if(!preview)[NSUserDefaults.standardUserDefaults setDouble:value forKey:flowOptionKey(i)];
     switch(i){
     case 0:speed=value;break;
@@ -856,6 +858,7 @@ static NSString *flowOptionKey(int i){
     NSNumber *saved=[NSUserDefaults.standardUserDefaults objectForKey:flowOptionKey(i)];
     if(saved)v=saved.doubleValue;
     if(i>=6)[(NSPopUpButton*)control selectItemAtIndex:MAX(0,MIN(9,(int)v))];
+    else if(i==4)[(NSSwitch*)control setState:v!=0];
     else control.doubleValue=v;
     [self change:control];
 }
@@ -864,24 +867,27 @@ static NSString *flowOptionKey(int i){
     return CGRequestPostEventAccess();
 }
 - (void)toggle:(id)sender {
+    toggle.state=NSControlStateValueOff;
     if(local){
         if(sender)[NSUserDefaults.standardUserDefaults setBool:NO forKey:@"localEnhancement"];
-        enableLocal(NO);toggle.title=@"开启本地增强";localInfo.stringValue=@"增强滚轮、中键和侧键，记住上次开关状态";return;
+        enableLocal(NO);
+        localInfo.stringValue=@"为接在 Mac 上的鼠标启用平滑滚动和自定义按键。";return;
     }
-    if(!sender&&!CGPreflightPostEventAccess()){localInfo.stringValue=@"请点开启本地增强并允许控制权限";return;}
-    if(![self permission]){localInfo.stringValue=@"请允许控制目标 App，授权后重新开启";return;}
-    localInfo.stringValue=@"已开启滚轮和按键增强，指针由 macOS 处理";
+    if(!sender&&!CGPreflightPostEventAccess()){localInfo.stringValue=@"请打开本地增强，按系统提示允许控制权限。";return;}
+    if(![self permission]){localInfo.stringValue=@"请允许控制目标 App，授权后重新开启。";return;}
     if(!enableLocal(YES)){
-        localInfo.stringValue=@"未能拦截事件，请检查权限后重试";
+        localInfo.stringValue=@"未能拦截事件，请检查权限后重试。";
         if(sender&&!CGPreflightListenEventAccess())CGRequestListenEventAccess();
         return;
     }
     if(sender)[NSUserDefaults.standardUserDefaults setBool:YES forKey:@"localEnhancement"];
-    toggle.title=@"关闭本地增强";
+    toggle.state=NSControlStateValueOn;
+    localInfo.stringValue=@"已为本机鼠标开启平滑滚动和自定义按键。";
 }
 - (void)decide:(NSButton*)sender {
     approve.hidden=deny.hidden=YES;
     info.stringValue=sender==approve?@"等待对方确认…":@"已拒绝配对";
+    [self refreshConnection];
     answerPair(pairToken,sender==approve);
 }
 - (void)unpair:(id)sender {
@@ -892,11 +898,12 @@ static NSString *flowOptionKey(int i){
     if([alert runModal]!=NSAlertSecondButtonReturn)return;
     if(sharing)[self start:nil];
     BOOL removed=forgetDevice();findPeer.enabled=removed;
+    [self refreshConnection];
     info.stringValue=removed?@"已移除本机配对记录。点击开始共享可重新配对。":@"配对记录删除失败";
 }
-- (void)changeClipboard:(NSButton*)sender {
+- (void)changeClipboard:(NSControl*)sender {
     sender.enabled=NO;
-    sender.state=NSControlStateValueOff;
+    clip.state=NSControlStateValueOff;
     flipClip();
 }
 - (void)arrangeScreens:(id)sender {
@@ -932,7 +939,7 @@ static NSString *flowOptionKey(int i){
     findPeer.enabled=NO;
     startShare(++session,(char*)ip.UTF8String);
 }
-- (void)networkMode:(NSButton*)sender {
+- (void)networkMode:(NSSwitch*)sender {
     BOOL on=sender.state==NSControlStateValueOn;
     if(preview)return;
     if(sending||remote||!approve.hidden||!changeHardwareMode(on)){
@@ -941,19 +948,20 @@ static NSString *flowOptionKey(int i){
         return;
     }
     if(sharing){[self start:nil];[self start:nil];}
+    [self refreshConnection];
 }
 - (void)start:(id)sender {
     if(sharing){
         stopShare();disconnectScreen(session);++session;sharing=NO;
         pairingUI(nil,0);
         findPeer.title=@"选择设备…";
-        start.title=@"开始共享";setClip(NO,0,@"配对后，打开两端应用即可自动重连。");
+        setClip(NO,0,@"连接后可同步文字、截图和文件。");
         info.stringValue=@"已停止共享";return;
     }
     if(locked||asleep)return;
-    if(![self permission]){info.stringValue=@"请为 TwinFlow 允许控制目标 App，然后再次点击开始共享。";return;}
+    if(![self permission]){info.stringValue=@"请允许 TwinFlow 控制目标 App，再点「开始共享」。";return;}
     if(sender&&!CGPreflightListenEventAccess()&&!AXIsProcessTrusted())CGRequestListenEventAccess();
-    sharing=YES;start.title=@"停止共享";clip.enabled=NO;
+    sharing=YES;clip.enabled=NO;[self refreshConnection];
     info.stringValue=@"准备连接…";
     startShare(++session,NULL);
 }
@@ -974,8 +982,265 @@ static NSString *flowOptionKey(int i){
 - (void)applicationWillTerminate:(NSNotification*)n {
     stopShare();disconnectScreen(session);sharing=NO;++session;enableLocal(NO);
 }
+- (void)selectPage:(NSInteger)page {
+    for(int i=0;i<3;i++){
+        pages[i].hidden=i!=page;
+        sections[i].state=i==page?NSControlStateValueOn:NSControlStateValueOff;
+        sections[i].needsDisplay=YES;
+    }
+    [window recalculateKeyViewLoop];
+}
+- (void)switchPage:(NSButton*)sender {[self selectPage:sender.tag];}
+- (void)refreshConnection {
+    BOOL confirming=!approve.hidden;
+    int record=linked?1:preview?[NSProcessInfo.processInfo.arguments containsObject:@"--permission-view"]:bondState();
+    BOOL paired=record!=0;
+    connectionState.stringValue=confirming?@"等待确认":sending?@"正在控制对方":remote?@"对方控制中":
+        linked?@"已连接":sharing?@"等待连接":@"未共享";
+    statusDot.textColor=linked?NSColor.systemGreenColor:sharing?NSColor.systemOrangeColor:NSColor.tertiaryLabelColor;
+    start.title=sharing?@"停止共享":@"开始共享";
+    start.bezelColor=sharing?nil:NSColor.controlAccentColor;
+    findPeer.hidden=linked||paired||confirming;
+    arrangeButton.hidden=!linked;
+    forget.hidden=!paired||confirming;
+    overview.needsDisplay=YES;
+    deviceName.frame=NSMakeRect(16,147,confirming?TFContent-32:TFContent-154,28);
+    deviceName.font=confirming?[NSFont monospacedDigitSystemFontOfSize:19 weight:NSFontWeightSemibold]:
+                               [NSFont systemFontOfSize:15 weight:NSFontWeightSemibold];
+    if(!confirming){
+        deviceName.stringValue=linked?[NSString stringWithFormat:@"%@  ·  %@",peerName,peerMac?@"Mac":@"Windows"]:
+            record<0?@"无法读取配对记录":paired?@"已配对的电脑":sharing?@"正在等待配对":@"连接另一台电脑";
+    }
+    deviceName.toolTip=deviceName.stringValue;
+    info.frame=NSMakeRect(16,174,TFContent-(confirming||(paired&&!linked)?32:154),39);
+    positionTitle.hidden=layoutChoice.hidden=!linked;
+    pairingNote.hidden=linked;
+    pairingNote.frame=NSMakeRect(16,232,confirming?280:TFContent-32,20);
+    pairingNote.stringValue=confirming?@"请核对配对码":record<0?@"请先取消配对，再重新连接。":
+        paired?@"打开两端共享即可自动重连。":@"首次配对时，请在两台电脑上确认相同的数字。";
+    pairingNote.textColor=confirming?NSColor.labelColor:NSColor.secondaryLabelColor;
+    if(!linked)adapterInfo.stringValue=networkCheck.state?@"只使用有线网络和 Wi-Fi，排除 VPN 和虚拟网卡。":
+        @"允许使用其他局域网接口，包括 VPN 和虚拟网卡。";
+}
+- (void)buildSidebar {
+    TFSidebar *bar=[[TFSidebar alloc]initWithFrame:NSMakeRect(0,0,TFBarWidth,TFHeight)];
+    bar.material=NSVisualEffectMaterialSidebar;
+    bar.blendingMode=NSVisualEffectBlendingModeBehindWindow;
+    bar.state=NSVisualEffectStateFollowsWindowActiveState;
+    [view addSubview:bar];
+    NSImageView *icon=[[NSImageView alloc]initWithFrame:NSMakeRect(15,49,48,48)];
+    icon.image=[NSImage imageNamed:@"TwinFlow"]?:NSApp.applicationIconImage;
+    icon.imageScaling=NSImageScaleProportionallyUpOrDown;
+    [bar addSubview:icon];
+    tfText(bar,@"TwinFlow",NSMakeRect(70,51,124,23),16,NSFontWeightSemibold);
+    statusDot=tfText(bar,@"●",NSMakeRect(70,77,11,14),9,NSFontWeightRegular);
+    connectionState=tfText(bar,@"",NSMakeRect(83,74,116,20),12,NSFontWeightRegular);
+    for(int i=0;i<3;i++){
+        NSString *title=@[@"设备与屏幕",@"鼠标",@"按键与手势"][i];
+        TFNavButton *b=[[TFNavButton alloc]initWithFrame:NSMakeRect(12,121+i*39,TFBarWidth-24,35)];
+        b.bordered=NO;
+        b.title=title;b.symbol=@[@"display.2",@"computermouse.fill",@"keyboard.fill"][i];
+        b.tint=@[tfRGB(0x007aff),tfRGB(0x0caa8c),tfRGB(0x8a46da)][i];
+        b.tag=i;b.target=self;b.action=@selector(switchPage:);
+        b.accessibilityLabel=title;
+        [bar addSubview:b];sections[i]=b;
+        pages[i]=[[TFPane alloc] initWithFrame:NSMakeRect(TFBarWidth+TFMargin,0,TFContent,TFHeight)];
+        [view addSubview:pages[i]];
+        tfText(pages[i],title,NSMakeRect(1,18,310,30),19,NSFontWeightSemibold);
+    }
+    NSButton *check=tfButton(bar,@"检查更新…",NSMakeRect(16,TFHeight-60,114,26),self,@selector(checkForUpdate:));
+    check.bordered=NO;check.imagePosition=NSImageLeading;check.alignment=NSTextAlignmentLeft;
+    check.image=[NSImage imageWithSystemSymbolName:@"arrow.triangle.2.circlepath" accessibilityDescription:nil];
+    NSString *version=[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+    if(version)tfText(bar,version,NSMakeRect(144,TFHeight-56,54,18),12,NSFontWeightRegular);
+    tfText(bar,@"关闭窗口后在菜单栏运行",NSMakeRect(20,TFHeight-30,178,18),11,NSFontWeightRegular);
+}
+- (void)buildDevices {
+    NSView *page=pages[0];
+    start=tfButton(page,@"开始共享",NSMakeRect(TFContent-102,13,106,34),self,@selector(start:));
+    TFGroup *group=tfGroup(page,60,264,@[@216]);
+    overview=[[TFOverview alloc] initWithFrame:NSMakeRect(0,3,TFContent,141)];
+    [group addSubview:overview];
+    deviceName=tfText(group,@"",NSZeroRect,15,NSFontWeightSemibold);
+    info=tfText(group,@"在两台电脑上打开共享，然后选择同一局域网内的设备。",NSZeroRect,12,NSFontWeightRegular);
+    info.maximumNumberOfLines=2;info.selectable=YES;info.usesSingleLineMode=NO;
+    info.lineBreakMode=NSLineBreakByWordWrapping;
+    NSRect deviceAction=NSMakeRect(TFContent-128,155,118,34);
+    findPeer=tfButton(group,@"选择设备…",deviceAction,self,@selector(find:));
+    arrangeButton=tfButton(group,@"排列屏幕…",deviceAction,self,@selector(arrangeScreens:));
+    arrangeButton.enabled=NO;
+    arrangeButton.toolTip=@"拖动整组屏幕，调整相对位置或校准主屏尺寸。";
+    positionTitle=tfRow(group,@"对方屏幕位置",232);
+    layoutChoice=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(TFContent-133,226,121,29) pullsDown:NO];
+    [layoutChoice addItemsWithTitles:@[@"←  左侧",@"→  右侧",@"↑  上方",@"↓  下方"]];
+    layoutChoice.accessibilityLabel=@"对方屏幕位置";
+    [layoutChoice selectItemAtIndex:1];layoutChoice.enabled=NO;
+    layoutChoice.toolTip=@"选择方向并居中对齐，两台电脑自动同步保存。";
+    layoutChoice.target=self;layoutChoice.action=@selector(chooseSide:);[group addSubview:layoutChoice];
+    pairingNote=tfNote(group,@"",232);
+    approve=tfButton(group,@"数字一致",NSMakeRect(TFContent-122,224,112,32),self,@selector(decide:));
+    approve.bezelColor=NSColor.controlAccentColor;
+    deny=tfButton(group,@"拒绝",NSMakeRect(TFContent-215,224,84,32),self,@selector(decide:));
+    approve.hidden=deny.hidden=YES;
+
+    tfHeading(page,@"共享选项",346);
+    TFGroup *options=tfGroup(page,372,124,@[@62]);
+    tfRow(options,@"双向剪贴板",11);
+    clipInfo=tfNote(options,@"",32);
+    clip=tfSwitch(options,@"双向剪贴板",31,self,@selector(changeClipboard:));
+    clip.toolTip=@"首次需两端同意。开启后，复制的文字、截图和文件会传到对方，可能包含密码。";
+    cancelClip=tfButton(options,@"取消请求",NSMakeRect(TFContent-105,15,95,32),self,@selector(changeClipboard:));
+    setClip(NO,0,@"连接后可同步文字、截图和文件。");
+    tfRow(options,@"仅用实体网卡",73);
+    adapterInfo=tfNote(options,@"",94);
+    networkCheck=tfSwitch(options,@"仅用实体网卡",93,self,@selector(networkMode:));
+    networkCheck.state=(preview||hardwareMode())?NSControlStateValueOn:NSControlStateValueOff;
+    networkCheck.toolTip=@"仅允许本机有线和 Wi-Fi，排除 VPN 和虚拟网卡。切换后会自动重连。";
+    TFGroup *key=[[TFGroup alloc] initWithFrame:NSMakeRect(2,515,39,23)];
+    [page addSubview:key];
+    NSTextField *text=tfText(key,@"F12",NSMakeRect(0,3,39,17),12,NSFontWeightMedium);
+    text.alignment=NSTextAlignmentCenter;text.textColor=NSColor.labelColor;
+    tfText(page,@"快速返回本机",NSMakeRect(50,518,220,19),12,NSFontWeightRegular);
+    forget=tfButton(page,@"取消配对…",NSMakeRect(TFContent-108,510,112,32),self,@selector(unpair:));
+    [self refreshConnection];
+}
+- (void)buildMouse {
+    NSView *page=pages[1];
+    TFGroup *enhance=tfGroup(page,60,68,@[]);
+    tfRow(enhance,@"本地增强",14);
+    toggle=tfSwitch(enhance,@"本地增强",34,self,@selector(toggle:));
+    localInfo=tfNote(enhance,@"为接在 Mac 上的鼠标启用平滑滚动和自定义按键。",35);
+    tfHeading(page,@"跨屏指针",153);
+    TFGroup *pointer=tfGroup(page,179,62,@[]);
+    tfText(page,@"只调整对方传入的指针速度。本机指针和触控板沿用系统设置。",NSMakeRect(4,250,TFContent-8,22),12,NSFontWeightRegular);
+    tfHeading(page,@"滚轮",295);
+    TFGroup *wheel=tfGroup(page,321,164,@[@55,@110]);
+    double lo[]={.1,5,0},hi[]={3,150,100},initial[]={1,44,60};
+    for(int i=0;i<3;i++){
+        NSView *parent=i?wheel:pointer;
+        int mid=i?28+(i-1)*55:31;
+        NSString *name=@[@"指针速度",@"滚轮速度",@"滚动顺滑度"][i];
+        tfRow(parent,name,mid-9);
+        NSSlider *s=[NSSlider sliderWithValue:initial[i] minValue:lo[i] maxValue:hi[i] target:self action:@selector(change:)];
+        s.frame=NSMakeRect(127,mid-11,TFContent-225,22);
+        s.accessibilityLabel=name;
+        [parent addSubview:s];
+        values[i]=tfText(parent,@"",NSMakeRect(TFContent-90,mid-9,74,22),13,NSFontWeightRegular);
+        values[i].font=[NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
+        values[i].alignment=NSTextAlignmentRight;values[i].textColor=NSColor.secondaryLabelColor;
+        [self setup:s index:i initial:initial[i]];
+    }
+    tfRow(wheel,@"反转滚动方向",128);
+    NSSwitch *rev=tfSwitch(wheel,@"反转滚动方向",137,self,NULL);
+    rev.toolTip=@"同时反转跨屏鼠标与已开启本地增强的 Mac 鼠标滚轮。触控板沿用系统设置。";
+    [self setup:rev index:4 initial:0];
+    tfText(page,@"滚轮速度决定每格的移动距离。顺滑度越高，快滚时加速越明显，松手后滑行越久。",
+           NSMakeRect(4,497,TFContent-8,38),12,NSFontWeightRegular);
+}
+- (void)buildKeys {
+    NSView *page=pages[2];
+    tfHeading(page,@"跨系统键盘",65);
+    TFGroup *keyboard=tfGroup(page,91,136,@[@68]);
+    tfRow(keyboard,@"互换 Ctrl 与 Command (⌘)",14);
+    tfNote(keyboard,@"开启后，Windows 的 Ctrl 对应 ⌘，Win 对应 Control。",35);
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"swapCtrlWin":@YES}];
+    swapCtrlWin=[NSUserDefaults.standardUserDefaults boolForKey:@"swapCtrlWin"];
+    NSSwitch *swap=tfSwitch(keyboard,@"跨系统时互换 Ctrl 与 Command",34,self,@selector(changeKeyboard:));
+    swap.state=swapCtrlWin?NSControlStateValueOn:NSControlStateValueOff;
+    swap.toolTip=@"与 Windows 互控时，Ctrl 和 Command 对应，Win 和 Control 对应。Mac 之间保持原键位。";
+    tfRow(keyboard,@"Caps Lock",82);
+    tfNote(keyboard,@"Windows 控制 Mac 时，短按切换中英文，长按锁定大写。",103);
+
+    tfHeading(page,@"鼠标按键",255);
+    TFGroup *buttonsGroup=tfGroup(page,281,162,@[@54,@108]);
+    for(int i=0;i<3;i++){
+        NSString *name=@[@"中键",@"侧键 1",@"侧键 2"][i];
+        tfRow(buttonsGroup,name,18+i*54);
+        NSPopUpButton *p=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(TFContent-171,12+i*54,159,30) pullsDown:NO];
+        [p addItemsWithTitles:@[@"保留原键",@"后退",@"前进",@"按住拖动",@"关闭标签页",@"放大",@"缩小",@"复制",@"粘贴",@"停用"]];
+        p.accessibilityLabel=name;
+        [buttonsGroup addSubview:p];[self setup:p index:6+i initial:i==0?0:i];
+    }
+    tfText(page,@"选择「按住拖动」后，左右拖动可后退或前进，上下拖动可放大或缩小。",
+           NSMakeRect(4,455,TFContent-8,20),12,NSFontWeightRegular);
+    tfText(page,@"轻点仍保留原键。连接在 Mac 上的鼠标需要打开「鼠标」里的本地增强。",
+           NSMakeRect(4,474,TFContent-8,20),12,NSFontWeightRegular);
+}
+- (void)buildSettings {
+    window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,TFWidth,TFHeight)
+        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskFullSizeContentView
+        backing:NSBackingStoreBuffered defer:NO];
+    window.title=@"TwinFlow";window.releasedWhenClosed=NO;
+    window.titleVisibility=NSWindowTitleHidden;window.titlebarAppearsTransparent=YES;
+    window.movableByWindowBackground=YES;
+    view=[[TFPane alloc]initWithFrame:NSMakeRect(0,0,TFWidth,TFHeight)];
+    window.contentView=view;
+    [self buildSidebar];[self buildDevices];[self buildMouse];[self buildKeys];
+    [self selectPage:0];
+}
+// The preview never registers a menu item, starts sharing or writes preferences.
+- (void)renderPreview:(NSArray<NSString*>*)args {
+    for(int idx=2;idx>=0;idx--){
+        [sections[idx] performClick:nil];
+        if(pages[idx].hidden||sections[idx].state!=NSControlStateValueOn){
+            fprintf(stderr,"Page selection failed: %d\n",idx);exit(1);
+        }
+    }
+    if([args containsObject:@"--linked-view"]||[args containsObject:@"--groups-view"]){
+        adapterInfo.stringValue=@"本机网卡   Wi-Fi · en0";
+        peerName=@"Studio";sharing=linked=YES;peerMac=NO;side=2;
+        [layoutChoice selectItemAtIndex:1];
+        setClip(YES,1,@"正在双向同步文字、截图和文件");
+        showDirection();
+    }
+    if([args containsObject:@"--pair-view"]){
+        sharing=YES;
+        pairingUI(@"8725 1694   ·   Windows 11",0);
+    }
+    if([args containsObject:@"--mouse-view"]){
+        toggle.state=NSControlStateValueOn;
+        localInfo.stringValue=@"已为本机鼠标开启平滑滚动和自定义按键。";
+        [self selectPage:1];
+    }
+    if([args containsObject:@"--keys-view"])[self selectPage:2];
+    if([args containsObject:@"--layout-view"]){
+        layoutSheetEvent(8,0,0,NULL);
+        layoutSheet=makeLayoutSheet(self);
+    }
+    if([args containsObject:@"--permission-view"]){
+        info.stringValue=@"已有配对。请点击开始共享，根据系统提示授权后重连。";
+    }
+    if([args containsObject:@"--waiting-view"]){
+        sharing=YES;[self refreshConnection];
+        info.stringValue=@"等待对方选择这台电脑，也可点「选择设备」主动连接。\n本机 IPv4   192.168.1.10   192.168.50.10";
+    }
+    if([args containsObject:@"--pending-view"])setClip(YES,-1,@"");
+    NSView *content=layoutSheet?layoutSheet.contentView:view;
+    NSView *capture=layoutSheet?content:content.superview;
+    if(layoutSheet)capture.wantsLayer=YES;
+    [capture layoutSubtreeIfNeeded];
+    tfCheckControls(content,capture);
+    [capture.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        if(layoutSheet)capture.layer.backgroundColor=NSColor.windowBackgroundColor.CGColor;
+        NSBitmapImageRep *rep=[capture bitmapImageRepForCachingDisplayInRect:capture.bounds];
+        [capture cacheDisplayInRect:capture.bounds toBitmapImageRep:rep];
+        NSBitmapImageRep *opaque=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:rep.pixelsWide pixelsHigh:rep.pixelsHigh bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+        [NSGraphicsContext saveGraphicsState];
+        NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithBitmapImageRep:opaque];
+        NSRect frame=NSMakeRect(0,0,rep.pixelsWide,rep.pixelsHigh);
+        [NSColor.windowBackgroundColor setFill];NSRectFill(frame);
+        [rep drawInRect:frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1 respectFlipped:NO hints:nil];
+        [NSGraphicsContext restoreGraphicsState];
+        NSData *data=[opaque representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        exit(data.length&&fwrite(data.bytes,1,data.length,stdout)==data.length?0:1);
+    }];
+}
 - (void)applicationDidFinishLaunching:(NSNotification*)n {
     preview=[NSProcessInfo.processInfo.arguments containsObject:@"--preview"];
+    NSArray *args=NSProcessInfo.processInfo.arguments;
+    if(preview)NSApp.appearance=[NSAppearance appearanceNamed:[args containsObject:@"--dark"]?NSAppearanceNameDarkAqua:NSAppearanceNameAqua];
+    [self buildSettings];
+    if(preview){[self renderPreview:args];return;}
     item=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     statusItem=item;
     item.button.image=[NSImage imageWithSystemSymbolName:@"rectangle.connected.to.line.below" accessibilityDescription:@"TwinFlow"];
@@ -992,105 +1257,6 @@ static NSString *flowOptionKey(int i){
     [edit.submenu addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
     [edit.submenu addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
     NSApp.mainMenu=main;
-    window=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,560,682) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
-    window.title=@"TwinFlow";window.releasedWhenClosed=NO;view=window.contentView;
-    [self label:@"跨屏键鼠" x:24 y:637 size:18];
-    arrangeButton=[self button:@"排列屏幕…" x:135 y:631 action:@selector(arrangeScreens:) check:NO];
-    arrangeButton.enabled=NO;
-    arrangeButton.toolTip=@"拖动屏幕组调整相对位置。两端升级到 0.10 后支持多屏。";
-    [self label:@"对方屏幕在本机" x:296 y:638 size:13];
-    layoutChoice=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(403,633,137,29) pullsDown:NO];
-    [layoutChoice addItemsWithTitles:@[@"←  左侧",@"→  右侧",@"↑  上方",@"↓  下方"]];
-    [layoutChoice selectItemAtIndex:1];layoutChoice.enabled=NO;
-    layoutChoice.toolTip=@"选择方向并居中对齐，两台电脑自动同步保存。";
-    layoutChoice.target=self;layoutChoice.action=@selector(chooseSide:);[view addSubview:layoutChoice];
-    pairHint=[self label:@"两端打开共享，在任一端选择对方，然后核对数字。" x:24 y:604 size:13];
-    start=[self button:@"开始共享" x:18 y:563 action:@selector(start:) check:NO];
-    findPeer=[self button:@"选择设备…" x:128 y:563 action:@selector(find:) check:NO];
-    findPeer.enabled=preview||bondState()==0;
-    clip=[self button:@"双向剪贴板" x:266 y:571 action:@selector(changeClipboard:) check:YES];
-    clip.enabled=NO;
-    clip.toolTip=@"首次需两端同意。之后任一端可随时开关，自动记住选择。复制的文字、截图和文件会传到对方，可能包含密码。";
-    forget=[self button:@"取消配对…" x:433 y:563 action:@selector(unpair:) check:NO];
-    info=[self label:@"配对后自动重连。连接后可开启文字、截图和文件同步。" x:24 y:518 size:12];
-    info.frame=NSMakeRect(24,518,510,40);info.maximumNumberOfLines=2;info.selectable=YES;
-    info.font=[NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightRegular];
-    approve=[self button:@"数字一致" x:431 y:523 action:@selector(decide:) check:NO];
-    deny=[self button:@"拒绝" x:354 y:523 action:@selector(decide:) check:NO];
-    approve.hidden=deny.hidden=YES;
-    adapterInfo=[self label:@"本机网卡   未连接" x:24 y:492 size:13];
-    adapterInfo.frame=NSMakeRect(24,490,352,22);
-    adapterInfo.lineBreakMode=NSLineBreakByTruncatingTail;
-    networkCheck=[self button:@"仅用实体网卡" x:421 y:492 action:@selector(networkMode:) check:YES];
-    networkCheck.state=(preview||hardwareMode())?NSControlStateValueOn:NSControlStateValueOff;
-    networkCheck.toolTip=@"仅允许本机有线和 Wi-Fi，排除 VPN 和虚拟网卡。切换后会自动重连。";
-    [self line:480];
-    [self label:@"本地鼠标" x:24 y:441 size:17];
-    toggle=[self button:@"开启本地增强" x:415 y:437 action:@selector(toggle:) check:NO];
-    localInfo=[self label:@"增强滚轮、中键和侧键，记住上次开关状态" x:24 y:415 size:12];
-    [self label:@"本地指针和触控板沿用系统设置。下方指针速度只影响对方传来的移动。" x:24 y:386 size:12];
-    [self line:370];
-    [self label:@"鼠标手感" x:24 y:332 size:17];
-    NSButton *rev=[self button:@"反转滚动方向" x:414 y:333 action:NULL check:YES];
-    rev.toolTip=@"同时反转跨屏鼠标与已开启本地增强的 Mac 鼠标滚轮。触控板沿用系统设置。";
-    [self setup:rev index:4 initial:0];
-    double lo[]={.1,5,0},hi[]={3,150,100},initial[]={1,44,60};
-    for(int i=0;i<3;i++){
-        int y=294-36*i;
-        [self label:@[@"指针速度",@"滚轮速度",@"滚动顺滑度"][i] x:24 y:y size:13];
-        NSSlider *s=[NSSlider sliderWithValue:initial[i] minValue:lo[i] maxValue:hi[i] target:self action:@selector(change:)];
-        s.frame=NSMakeRect(116,y,326,22);[view addSubview:s];
-        values[i]=[self label:@"" x:460 y:y size:13];
-        [self setup:s index:i initial:initial[i]];
-    }
-    [self label:@"滚轮速度决定单格距离。顺滑度越高，连续快滚加速越明显，松手后滑行越久。" x:24 y:187 size:12];
-    [self line:172];
-    [self label:@"按键与手势" x:24 y:134 size:17];
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"swapCtrlWin":@YES}];
-    swapCtrlWin=[NSUserDefaults.standardUserDefaults boolForKey:@"swapCtrlWin"];
-    NSButton *swap=[self button:@"跨系统时互换 Ctrl 与 ⌘（Win）" x:208 y:136 action:@selector(changeKeyboard:) check:YES];
-    swap.state=swapCtrlWin?NSControlStateValueOn:NSControlStateValueOff;
-    swap.toolTip=@"与 Windows 互控时，Ctrl 和 Command 对应，Win 和 Control 对应。Mac 之间保持原键位。";
-    for(int i=0;i<3;i++){
-        int x=24+175*i;
-        [self label:@[@"中键",@"侧键 1",@"侧键 2"][i] x:x y:106 size:12];
-        NSPopUpButton *p=[[NSPopUpButton alloc]initWithFrame:NSMakeRect(x-4,73,160,29) pullsDown:NO];
-        [p addItemsWithTitles:@[@"保留原键",@"后退",@"前进",@"按住拖动",@"关闭标签页",@"放大",@"缩小",@"复制",@"粘贴",@"停用"]];
-        [view addSubview:p];[self setup:p index:6+i initial:i==0?0:i];
-    }
-    [self label:@"按住拖动时，左右为后退或前进，上下为放大或缩小，轻点保留原键。" x:24 y:44 size:12];
-    [self label:@"关闭窗口后仍在菜单栏运行。退出应用即可停止全部功能。" x:24 y:16 size:12];
-    if(preview){
-        if([NSProcessInfo.processInfo.arguments containsObject:@"--linked-view"]){
-            adapterInfo.stringValue=@"本机网卡   Wi-Fi · en0";
-            peerName=@"Studio";linked=YES;peerMac=YES;side=3;
-            findPeer.enabled=NO;layoutChoice.enabled=YES;[layoutChoice selectItemAtIndex:2];
-            start.title=@"停止共享";clip.enabled=YES;showDirection();
-        }
-        if([NSProcessInfo.processInfo.arguments containsObject:@"--pair-view"]){
-            pairingUI(@"8725 1694   ·   Windows 11",0);
-            start.title=@"停止共享";clip.enabled=NO;
-        }
-        if([NSProcessInfo.processInfo.arguments containsObject:@"--layout-view"]){
-            layoutSheetEvent(8,0,0,NULL);
-            layoutSheet=makeLayoutSheet(self);
-            view=layoutSheet.contentView;
-        }
-        view.wantsLayer=YES;
-        view.layer.backgroundColor=NSColor.windowBackgroundColor.CGColor;
-        [view layoutSubtreeIfNeeded];
-        NSBitmapImageRep *rep=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
-        [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
-        NSBitmapImageRep *opaque=[[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:rep.pixelsWide pixelsHigh:rep.pixelsHigh bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
-        [NSGraphicsContext saveGraphicsState];
-        NSGraphicsContext.currentContext=[NSGraphicsContext graphicsContextWithBitmapImageRep:opaque];
-        NSRect frame=NSMakeRect(0,0,rep.pixelsWide,rep.pixelsHigh);
-        [NSColor.windowBackgroundColor setFill];NSRectFill(frame);
-        [rep drawInRect:frame];
-        [NSGraphicsContext restoreGraphicsState];
-        NSData *data=[opaque representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-        exit(data.length&&fwrite(data.bytes,1,data.length,stdout)==data.length?0:1);
-    }
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
     for(NSString *event in @[NSWorkspaceWillSleepNotification,NSWorkspaceDidWakeNotification,NSWorkspaceSessionDidResignActiveNotification,NSWorkspaceSessionDidBecomeActiveNotification])
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(sessionState:) name:event object:nil];

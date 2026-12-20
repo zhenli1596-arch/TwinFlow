@@ -6,10 +6,11 @@ static CFMachPortRef boundaryTap,sendTap;
 static BOOL cursorHidden,sendSwap;
 static void showDirection(void){
     if(!linked)return;
-    NSString *direction=@[@"左",@"右",@"上",@"下"][side-1];
+    NSString *direction=@[@"左侧",@"右侧",@"上方",@"下方"][side-1];
     NSString *summary=sending?@"正在控制对方   ·   F12 返回本机":
-        remote?@"对方正在控制本机":[NSString stringWithFormat:@"从%@侧相接的边缘穿过   ·   F12 返回",direction];
-    info.stringValue=[NSString stringWithFormat:@"已连接  %@  ·  %@\n%@",peerName,peerMac?@"Mac":@"Windows",summary];
+        remote?@"对方正在控制本机":[NSString stringWithFormat:@"从%@相接的边缘移出，键鼠会一起切换。",direction];
+    info.stringValue=summary;
+    refreshConnection();
     statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":@"";
     statusItem.button.toolTip=summary;
     networkCheck.enabled=layoutChoice.enabled=!sending&&!remote;
@@ -167,6 +168,7 @@ int connectScreen(int id,int peer,const char *name,const char *adapter){
         return 0;
     }
     adapterInfo.stringValue=[NSString stringWithFormat:@"本机网卡   %s",adapter];
+    adapterInfo.toolTip=adapterInfo.stringValue;
     linked=YES;peerMac=peer==1;peerName=[NSString stringWithUTF8String:name];
     findPeer.enabled=NO;
     return 1;
@@ -176,7 +178,7 @@ void disconnectScreen(int id){
     returnHome(32768,4);
     if(remote)resetRemote();
     linked=NO;armed=0;
-    adapterInfo.stringValue=@"本机网卡   未连接";networkCheck.enabled=YES;
+    adapterInfo.toolTip=nil;networkCheck.enabled=YES;
     discardTap(&boundaryTap);discardTap(&sendTap);
     statusItem.button.title=@"";
     statusItem.button.toolTip=@"TwinFlow";
@@ -184,6 +186,7 @@ void disconnectScreen(int id){
     layoutChoice.enabled=arrangeButton.enabled=NO;
     findPeer.enabled=bondState()==0;
     if(sharing)info.stringValue=@"等待对方重新连接…";
+    refreshConnection();
 }
 static void sendingTick(double time){
     static double last;

@@ -455,47 +455,87 @@ func layoutSheetEvent(op C.int, px, py C.double, out *C.LayoutPreview) C.int {
 	if !sheet.plan.ready() {
 		return 0
 	}
-	if out != nil {
-		a := sheet.plan
-		g := a.diagram(box)
-		*out = C.LayoutPreview{}
-		parts, lines := g.parts(a)
-		if len(parts) > len(out.tiles) || len(lines) > len(out.lines) {
-			return 0
+	if out == nil {
+		return 1
+	}
+	return writePreview(sheet.plan, sheet.plan.diagram(box), out)
+}
+
+// The settings overview reads the committed layout only. Opening, dragging or
+// cancelling the sheet must never alter the overview or its data source.
+//
+//export layoutOverview
+func layoutOverview(example C.int, w, h C.double, out *C.LayoutPreview) C.int {
+	var a arrangement
+	switch {
+	case example == 1:
+		a = previewArrangement()
+	case example == 2:
+		a = previewGroups()
+	case connected != nil:
+		a = connected.arrangement
+	}
+	if !a.ready() || w <= 0 || h <= 0 || out == nil {
+		return 0
+	}
+	return writePreview(a, a.overview(float64(w), float64(h)), out)
+}
+
+// Unlike the draggable canvas, a thumbnail can fit the current orientation.
+func (a arrangement) overview(width, height float64) diagram {
+	g := a.diagram(tile{0, 0, width, height})
+	left, top := min(g.home.x, g.peer.x), min(g.home.y, g.peer.y)
+	dx := max(g.home.x+g.home.w, g.peer.x+g.peer.w) - left
+	dy := max(g.home.y+g.home.h, g.peer.y+g.peer.h) - top
+	k := min(width/dx, height/dy)
+	x := func(v float64) float64 { return (width-dx*k)/2 + (v-left)*k }
+	y := func(v float64) float64 { return (height-dy*k)/2 + (v-top)*k }
+	for _, r := range []*tile{&g.home, &g.peer} {
+		*r = tile{x(r.x), y(r.y), r.w * k, r.h * k}
+	}
+	g.scale *= k
+	g.from, g.to = vector{x(g.from.x), y(g.from.y)}, vector{x(g.to.x), y(g.to.y)}
+	return g
+}
+
+func writePreview(a arrangement, g diagram, out *C.LayoutPreview) C.int {
+	*out = C.LayoutPreview{}
+	parts, lines := g.parts(a)
+	if len(parts) > len(out.tiles) || len(lines) > len(out.lines) {
+		return 0
+	}
+	out.count, out.joins = C.int(len(parts)), C.int(len(lines))
+	for i, r := range parts {
+		v := &out.tiles[i]
+		v.x, v.y, v.width, v.height = C.double(r.x), C.double(r.y), C.double(r.w), C.double(r.h)
+		v.number = C.int(r.number)
+		if r.peer {
+			v.peer = 1
 		}
-		out.count, out.joins = C.int(len(parts)), C.int(len(lines))
-		for i, r := range parts {
-			v := &out.tiles[i]
-			v.x, v.y, v.width, v.height = C.double(r.x), C.double(r.y), C.double(r.w), C.double(r.h)
-			v.number = C.int(r.number)
-			if r.peer {
-				v.peer = 1
-			}
-		}
-		for i, l := range lines {
-			v := &out.lines[i]
-			v.fromX, v.fromY, v.toX, v.toY = C.double(l.from.x), C.double(l.from.y), C.double(l.to.x), C.double(l.to.y)
-		}
-		if a.calibratable {
-			out.canCalibrate = 1
-		}
-		left, right, physical := a.physicalSizes()
+	}
+	for i, l := range lines {
+		v := &out.lines[i]
+		v.fromX, v.fromY, v.toX, v.toY = C.double(l.from.x), C.double(l.from.y), C.double(l.to.x), C.double(l.to.y)
+	}
+	if a.calibratable {
+		out.canCalibrate = 1
+	}
+	left, right, physical := a.physicalSizes()
+	if physical {
+		out.physical = 1
+	}
+	for i, r := range [2]tile{g.home, g.peer} {
+		m := [2]display{a.here, a.there}[i]
+		p := [2]panelSize{left, right}[i]
+		manual := [2]int{a.sizes.Local, a.sizes.Peer}[i]
+		l := m.logicalSize()
+		w, h := float64(l.w), float64(l.h)
 		if physical {
-			out.physical = 1
+			w, h = float64(p.Width)/100, float64(p.Height)/100
 		}
-		for i, r := range [2]tile{g.home, g.peer} {
-			m := [2]display{a.here, a.there}[i]
-			p := [2]panelSize{left, right}[i]
-			manual := [2]int{a.sizes.Local, a.sizes.Peer}[i]
-			l := m.logicalSize()
-			w, h := float64(l.w), float64(l.h)
-			if physical {
-				w, h = float64(p.Width)/100, float64(p.Height)/100
-			}
-			out.screens[i] = C.LayoutScreen{x: C.double(r.x), y: C.double(r.y), width: C.double(r.w), height: C.double(r.h),
-				labelWidth: C.double(w), labelHeight: C.double(h), automaticInches: C.double(m.panel.Inches10()) / 10,
-				manualInches: C.double(manual) / 10}
-		}
+		out.screens[i] = C.LayoutScreen{x: C.double(r.x), y: C.double(r.y), width: C.double(r.w), height: C.double(r.h),
+			labelWidth: C.double(w), labelHeight: C.double(h), automaticInches: C.double(m.panel.Inches10()) / 10,
+			manualInches: C.double(manual) / 10}
 	}
 	return 1
 }
