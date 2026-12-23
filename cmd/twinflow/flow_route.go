@@ -115,6 +115,16 @@ func (i *inputs) routedMouse(message, data uint32) (frame, bool) {
 	return i.move(0, 0, flags, delta), true
 }
 
+// Keep the local cursor and any badge on the originating monitor even
+// when its coordinates are negative or it sits above the primary.
+func (d *duplex) routeAnchor() (int, int, bool) {
+	if d.mapSet == nil || !d.path.known {
+		return 0, 0, false
+	}
+	x, y := d.here.native(d.path.previous.pixels())
+	return x, y, true
+}
+
 func trayTip(v panelState, remote bool) string {
 	switch {
 	case v.Connected && remote:

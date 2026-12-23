@@ -570,6 +570,26 @@ int testInput(void){
         if(eventCount!=2||recorded[0].position.x!=-1150||recorded[1].position.y!=-90||
            recorded[1].dx!=16||recorded[1].dy!=-15)return 34;
         resetRemote();
+        // Exercise local parking without touching the system cursor or taps.
+        CGPoint anchor=CGPointMake(-1,-75);
+        if(!parkCursor(anchor))return 35;
+        sending=YES;eventCount=0;
+        for(int i=0;i<2;i++){
+            CGEventRef drift=CGEventCreateMouseEvent(NULL,i?kCGEventLeftMouseDragged:kCGEventMouseMoved,
+                                                    CGPointMake(-31,-65),kCGMouseButtonLeft);
+            if(!drift)return 36;
+            CGEventSetIntegerValueField(drift,kCGMouseEventDeltaX,-30);
+            CGEventSetIntegerValueField(drift,kCGMouseEventDeltaY,10);
+            BOOL held=holdCursor(drift)&&CGPointEqualToPoint(CGEventGetLocation(drift),anchor)&&
+                CGEventGetIntegerValueField(drift,kCGMouseEventDeltaX)==-30&&
+                CGEventGetIntegerValueField(drift,kCGMouseEventDeltaY)==10;
+            CFRelease(drift);
+            if(!held)return 37;
+        }
+        returnToPoint(target);
+        returnHome(32768,4);
+        if(sending||cursorHidden||cursorDetached||eventCount!=1||
+           !CGPointEqualToPoint(recorded[0].position,target))return 38;
         return 0;
     }
 }

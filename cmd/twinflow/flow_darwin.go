@@ -38,7 +38,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "CGEvent check failed:", int(result))
 			os.Exit(1)
 		}
-		fmt.Println("CGEvent OK: constant pointer speed, click, drag, wheel direction, trackpad bypass, four edges, negative display coordinates, pointer return, Mac key translation, Ctrl/Win swap, copy/paste, key repeat, release and disconnect. No events posted.")
+		fmt.Println("CGEvent OK: constant pointer speed, click, drag, wheel direction, trackpad bypass, four edges, negative display coordinates, cursor parking and return, Mac key translation, Ctrl/Win swap, copy/paste, key repeat, release and disconnect. No events posted.")
 		return
 	}
 	C.runApp()
@@ -269,19 +269,24 @@ var macState inputs
 // macMotion sees physical motion on the home display before control moves.
 //
 //export macMotion
-func macMotion(x, y, dx, dy, w, h C.int, arm *C.int) C.int {
+func macMotion(x, y *C.int, dx, dy, w, h C.int, arm *C.int) C.int {
 	d := connected
 	if d == nil || d.sending || d.receiving {
 		return -1
 	}
 	armed := *arm != 0
-	pos, cross := d.crossing(&armed, int(x), int(y), int(dx), int(dy), int(w), int(h))
+	pos, cross := d.crossing(&armed, int(*x), int(*y), int(dx), int(dy), int(w), int(h))
 	*arm = 0
 	if armed {
 		*arm = 1
 	}
 	if !cross {
 		return -1
+	}
+	// Use the clamped position on the originating display before enter
+	// replaces the traversal with the remote pointer's coordinates.
+	if ax, ay, ok := d.routeAnchor(); ok {
+		*x, *y = C.int(ax), C.int(ay)
 	}
 	return C.int(edgeRatio(pos, d.side.span(int(w), int(h))))
 }

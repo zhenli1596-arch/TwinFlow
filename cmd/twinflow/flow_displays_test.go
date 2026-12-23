@@ -56,6 +56,9 @@ func TestTwoExtendedDesktops(t *testing.T) {
 		if _, ok := a.crossing(&armed, x, -50, sign, 0, 100, 100); !ok {
 			t.Fatal("upper monitor")
 		}
+		if ax, ay, ok := a.routeAnchor(); !ok || ax != x || ay != -50 {
+			t.Fatal("wrong local cursor anchor", ax, ay, ok)
+		}
 		a.local(frame{enter})
 		if len(packets[1-i]) != 1 || packets[1-i][0][0] != enterAt {
 			t.Fatal("missing absolute entry")

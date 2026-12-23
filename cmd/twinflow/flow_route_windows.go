@@ -99,15 +99,18 @@ func stopRoute() {
 	win("PostMessageW", ui.window, wmTrayRefresh, 0, 0)
 }
 
-// Keep the hidden cursor and badge on the originating monitor even
-// when its coordinates are negative or it sits above the primary.
 func routeAnchor() (int, int, bool) {
-	if connected == nil || connected.mapSet == nil || !connected.path.known {
+	if connected == nil {
 		return 0, 0, false
 	}
-	x, y := connected.here.native(connected.path.previous.pixels())
-	return x, y, true
+	return connected.routeAnchor()
 }
+
+const (
+	routeWidth  = 128
+	routeHeight = 30
+)
+
 func startRoute(row int32, height int) bool {
 	if !canHandOff() {
 		return false
@@ -119,7 +122,7 @@ func startRoute(row int32, height int) bool {
 	// A small non-activating badge follows the entry row. Never raise the
 	// control panel or ask the foreground application to yield keyboard focus.
 	w, h := monitorSize()
-	bw, bh := scale(196), scale(30)
+	bw, bh := scale(routeWidth), scale(routeHeight)
 	x, y := neighbour().point(int(row), 0, w, h)
 	x = max(0, min(w-bw, x-bw/2))
 	y = max(0, min(h-bh, y-bh/2))
@@ -161,8 +164,8 @@ func paintRoute() {
 	var ps paintInfo
 	dc := win("BeginPaint", hwnd, uintptr(unsafe.Pointer(&ps)))
 	p := colors(ui.Dark)
-	c := newScene(196, 30, ui.dpi, p.button)
-	c.text(0, 0, 196, 30, "正在控制对方  ·  F12 返回", 12, 500, p.buttonText, true)
+	c := newScene(routeWidth, routeHeight, ui.dpi, p.button)
+	c.text(0, 0, routeWidth, routeHeight, "控制中 · F12 返回", 12, 500, p.buttonText, true)
 	paint(dc, c)
 	win("EndPaint", hwnd, uintptr(unsafe.Pointer(&ps)))
 }

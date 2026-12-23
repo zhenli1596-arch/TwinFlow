@@ -3,7 +3,8 @@
 #import <Carbon/Carbon.h>
 
 static CFMachPortRef boundaryTap,sendTap;
-static BOOL cursorHidden,sendSwap;
+static BOOL cursorHidden,cursorDetached,sendSwap;
+static CGPoint cursorAnchor;
 static NSTimer *sendClock;
 static void sendingTick(double time);
 static void showDirection(void){
@@ -40,15 +41,33 @@ static void placeHome(CGPoint target){
     if(e)post(e,CGEventGetFlags(e));
     else if(!testing)CGWarpMouseCursorPosition(target);
 }
+// Dropping a session event alone may leave the hardware cursor moving.
+// Quartz only guarantees disassociation in the foreground. If the cursor
+// drifts while we run in the menu bar, park it without posting another move.
+static BOOL parkCursor(CGPoint point){
+    cursorAnchor=point;
+    if(testing){cursorHidden=cursorDetached=YES;return YES;}
+    if(CGWarpMouseCursorPosition(point)!=kCGErrorSuccess)return NO;
+    cursorHidden=CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
+    cursorDetached=CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess;
+    return YES;
+}
+static BOOL holdCursor(CGEventRef e){
+    if(CGPointEqualToPoint(CGEventGetLocation(e),cursorAnchor))return YES;
+    CGEventSetLocation(e,cursorAnchor);
+    return testing||CGWarpMouseCursorPosition(cursorAnchor)==kCGErrorSuccess;
+}
 static void returnToPoint(CGPoint target){
     if(!sending)return;
     sending=NO;armed=0;
     [sendClock invalidate];sendClock=nil;
+    if(cursorDetached&&!testing)CGAssociateMouseAndMouseCursorPosition(true);
+    cursorDetached=NO;
     placeHome(target);
-    if(cursorHidden)CGDisplayShowCursor(CGMainDisplayID());
+    if(cursorHidden&&!testing)CGDisplayShowCursor(CGMainDisplayID());
     cursorHidden=NO;
     discardTap(&sendTap);
-    dispatch_async(dispatch_get_main_queue(),^{showDirection();});
+    if(!testing)dispatch_async(dispatch_get_main_queue(),^{showDirection();});
 }
 static void returnHome(int ratio,int inset){if(sending)returnToPoint(borderPoint(ratio,inset));}
 static void yieldControl(void){
@@ -68,6 +87,14 @@ static int modifierUsage(int k,BOOL swap){
 static BOOL ownEvent(CGEventRef e){
     return CGEventGetIntegerValueField(e,kCGEventSourceUserData)==tag||
            CGEventGetIntegerValueField(e,kCGEventSourceUnixProcessID)>0;
+}
+static CGEventRef sendMotion(CGEventRef e){
+    int dx=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX);
+    int dy=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY);
+    // macForward can synchronously cross back. Never warp after it returns.
+    if(!holdCursor(e)){yieldControl();return NULL;}
+    if(dx||dy)macForward(3,dx,dy);
+    return NULL;
 }
 static CGEventRef forwardTap(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void *ctx){
     if(t==kCGEventTapDisabledByTimeout||t==kCGEventTapDisabledByUserInput){
@@ -108,17 +135,14 @@ static CGEventRef forwardTap(CGEventTapProxy proxy,CGEventType t,CGEventRef e,vo
         return NULL;
     }
     if(t==kCGEventLeftMouseDragged||t==kCGEventRightMouseDragged||t==kCGEventOtherMouseDragged){
-        int dx=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX);
-        int dy=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY);
-        if(dx||dy)macForward(3,dx,dy);
-        return NULL;
+        return sendMotion(e);
     }
     int b=(int)CGEventGetIntegerValueField(e,kCGMouseEventButtonNumber);
     if(b<0||b>4)return e;
     macForward(4,b,t==kCGEventLeftMouseDown||t==kCGEventRightMouseDown||t==kCGEventOtherMouseDown);
     return NULL;
 }
-static BOOL takeControl(int ratio){
+static BOOL takeControl(int ratio,CGPoint anchor){
     if(IsSecureEventInputEnabled()||NSApp.modalWindow||layoutSheet)return NO;
     for(int b=0;b<5;b++)if(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState,b))return NO;
     for(int k=0;k<128;k++)if(k!=57&&CGEventSourceKeyState(kCGEventSourceStateHIDSystemState,k))return NO;
@@ -130,10 +154,13 @@ static BOOL takeControl(int ratio){
     if(!installTap(&sendTap,mask,forwardTap)){
         info.stringValue=@"无法转发键鼠，请检查辅助功能和输入监控权限。";return NO;
     }
+    if(!parkCursor(anchor)){
+        discardTap(&sendTap);
+        info.stringValue=@"无法固定本机指针，已保留本机控制。";return NO;
+    }
     memset(axes[0],0,sizeof axes[0]);
     memset(gestures[0],0,sizeof gestures[0]);
     sendSwap=!peerMac&&swapCtrlWin;
-    cursorHidden=CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
     sending=YES;
     sendClock=[NSTimer timerWithTimeInterval:.05 repeats:YES block:^(NSTimer *timer){sendingTick(now());}];
     [NSRunLoop.mainRunLoop addTimer:sendClock forMode:NSRunLoopCommonModes];
@@ -146,12 +173,9 @@ static CGEventRef onMotion(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void
         yieldControl();if(boundaryTap)CGEventTapEnable(boundaryTap,true);return e;
     }
     if(!linked||remote||ownEvent(e))return e;
+    if(sending)return sendMotion(e);
     int dx=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX);
     int dy=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY);
-    if(sending){
-        if(dx||dy)macForward(3,dx,dy);
-        return NULL;
-    }
     CGRect r=screen();
     CGPoint p=CGEventGetLocation(e);
     int x=(int)floor(p.x-r.origin.x),y=(int)floor(p.y-r.origin.y);
@@ -161,8 +185,8 @@ static CGEventRef onMotion(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void
         if(!CGRectContainsPoint(r,p) && NSScreen.screens.count==1){
             x=MAX(0,MIN(w-1,x)); y=MAX(0,MIN(h-1,y));
         }
-        int ratio=macMotion(x,y,dx,dy,w,h,&armed);
-        if(ratio>=0 && takeControl(ratio))return NULL;
+        int ratio=macMotion(&x,&y,dx,dy,w,h,&armed);
+        if(ratio>=0 && takeControl(ratio,CGPointMake(r.origin.x+x,r.origin.y+y)))return NULL;
     }
     return e;
 }
