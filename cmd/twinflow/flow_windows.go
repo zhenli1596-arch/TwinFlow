@@ -7,7 +7,9 @@ import (
 
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 )
@@ -18,12 +20,6 @@ var moveBytes = kernel.NewProc("RtlMoveMemory")
 func mem(name string, a ...uintptr) uintptr { v, _, _ := kernel.NewProc(name).Call(a...); return v }
 func clipVersion() int64                    { return int64(win("GetClipboardSequenceNumber")) }
 func loadClip(format uintptr) []byte {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if win("OpenClipboard", hwnd) == 0 {
-		return nil
-	}
-	defer win("CloseClipboard")
 	h := win("GetClipboardData", format)
 	if h == 0 {
 		return nil
@@ -45,12 +41,6 @@ func loadClip(format uintptr) []byte {
 const cfHDrop = 15
 
 func copiedPaths() ([]string, bool) {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	if win("OpenClipboard", hwnd) == 0 {
-		return nil, false
-	}
-	defer win("CloseClipboard")
 	if win("IsClipboardFormatAvailable", cfHDrop) == 0 {
 		return nil, false
 	}
@@ -78,11 +68,32 @@ func copiedPaths() ([]string, bool) {
 	}
 	return paths, true
 }
-func clipRead() (byte, []byte) {
+
+// Take a consistent snapshot under one lock. Disk I/O and image conversion
+// run only after returning the clipboard to the OS.
+func clipboardSnapshot() (byte, []byte, []string) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if !openClipboard() {
+		return clipBusy, nil, nil
+	}
+	defer win("CloseClipboard")
 	if paths, files := copiedPaths(); files {
-		return filesItem, clipboard.PackFiles(paths)
+		return filesItem, nil, paths
 	}
 	if b := loadClip(13); len(b) >= 2 {
+		return 1, b, nil
+	}
+	return 2, loadClip(8), nil
+}
+func clipRead(extended bool) (byte, []byte) {
+	kind, b, paths := clipboardSnapshot()
+	switch kind {
+	case clipBusy:
+		return clipBusy, nil
+	case filesItem:
+		return filesItem, packSelection(paths, extended)
+	case 1:
 		u := make([]uint16, 0, len(b)/2)
 		for len(b) >= 2 {
 			v := le.Uint16(b)
@@ -94,7 +105,7 @@ func clipRead() (byte, []byte) {
 		}
 		return 1, []byte(strings.ReplaceAll(string(utf16.Decode(u)), "\r\n", "\n"))
 	}
-	return 2, clipboard.DIBToPNG(loadClip(8))
+	return 2, clipboard.DIBToPNG(b)
 }
 func clipWrite(k byte, b []byte) bool {
 	f := uintptr(8)
@@ -142,7 +153,7 @@ func clipWrite(k byte, b []byte) bool {
 	}
 	moveBytes.Call(p, uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)))
 	mem("GlobalUnlock", h)
-	if win("OpenClipboard", hwnd) == 0 {
+	if !openClipboard() {
 		return false
 	}
 	defer win("CloseClipboard")
@@ -175,4 +186,27 @@ func protect(data []byte, seal bool) ([]byte, error) {
 	}
 	defer mem("LocalFree", uintptr(unsafe.Pointer(out.buf)))
 	return append([]byte{}, unsafe.Slice(out.buf, out.size)...), nil
+}
+
+var clipboardListener atomic.Bool
+
+func clipNotified() bool { return clipboardListener.Load() }
+
+// Called with the goroutine pinned. Do not overwrite a new copy while
+// waiting for another process to release its clipboard lock.
+func openClipboard() bool {
+	version := clipVersion()
+	for attempt := 0; attempt < 6; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 10 * time.Millisecond)
+		}
+		if win("OpenClipboard", hwnd) != 0 {
+			if clipVersion() == version {
+				return true
+			}
+			win("CloseClipboard")
+			return false
+		}
+	}
+	return false
 }

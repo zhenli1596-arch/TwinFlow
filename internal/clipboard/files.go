@@ -86,9 +86,13 @@ func PackFiles(paths []string) []byte {
 type sharedFile struct {
 	name string
 	data []byte
+	dir  bool
 }
 
 func unpackFiles(b []byte) []sharedFile {
+	if len(b) > 0 && b[0] == 0 {
+		return unpackTree(b)
+	}
 	if len(b) < 1 || len(b) > Limit || b[0] < 1 || b[0] > MaxFiles {
 		return nil
 	}
@@ -110,7 +114,7 @@ func unpackFiles(b []byte) []sharedFile {
 			return nil
 		}
 		seen[folded] = true
-		files = append(files, sharedFile{name, b[n : n+size]})
+		files = append(files, sharedFile{name: name, data: b[n : n+size]})
 		b = b[n+size:]
 	}
 	if len(b) != 0 {
@@ -127,7 +131,7 @@ func FileCache() (string, error) {
 	return filepath.Join(dir, "TwinFlow", "Clipboard"), nil
 }
 
-// Keep at most eight recent batches (128 MiB), including the incoming one.
+// Keep at most eight recent batches, including the incoming one.
 // Pasted copies live outside this cache.
 func CleanBatches(dir string, now time.Time, keep int) {
 	entries, _ := os.ReadDir(dir)
@@ -166,6 +170,16 @@ func StageFiles(dir string, b []byte) ([]string, error) {
 	var paths []string
 	for _, item := range files {
 		path := filepath.Join(batch, item.name)
+		if filepath.Dir(item.name) == "." {
+			paths = append(paths, path)
+		}
+		if item.dir {
+			if err := os.Mkdir(path, 0700); err != nil {
+				os.RemoveAll(batch)
+				return nil, err
+			}
+			continue
+		}
 		f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if e == nil {
 			_, e = io.Copy(f, bytes.NewReader(item.data))
@@ -177,7 +191,6 @@ func StageFiles(dir string, b []byte) ([]string, error) {
 			os.RemoveAll(batch)
 			return nil, e
 		}
-		paths = append(paths, path)
 	}
 	return paths, nil
 }

@@ -33,6 +33,7 @@ type peerRun struct {
 }
 type peerLink struct {
 	adapter string
+	stream  *inputStream
 	duplex
 	buttons chan struct{}
 	cancel  context.CancelFunc
@@ -268,10 +269,13 @@ const layoutFeature = 1
 const sizeFeature = 2
 const screensFeature = 4
 
-type layoutSupport struct{ seamless, calibratable, screens bool }
+// 0.11 peers support RTT heartbeats and the extended file batch format.
+const streamFeature = 8
+
+type layoutSupport struct{ seamless, calibratable, screens, extended bool }
 
 func greet(os platform, b bond, port int) frame {
-	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature | screensFeature}
+	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature | screensFeature | streamFeature}
 	if port >= 1024 {
 		le.PutUint16(f[1:], uint16(port))
 		f[3] = clipProtocol
@@ -346,6 +350,7 @@ func negotiatePeer(ctx context.Context, r connectionResult, server bool, os plat
 	// A 0.7 peer ignores the feature byte and must not receive new frames.
 	seamless := other[8]&layoutFeature != 0
 	support := layoutSupport{seamless: seamless, calibratable: seamless && other[8]&sizeFeature != 0}
+	support.extended = other[8]&streamFeature != 0
 	support.screens = support.calibratable && other[8]&screensFeature != 0
 	if !support.calibratable || !b.Sizes.valid() {
 		b.Sizes = calibration{}
@@ -421,20 +426,14 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 	}); err != nil {
 		return err
 	}
-	out := make(chan frame, 512)
-	l := &peerLink{adapter: nic.label(), buttons: make(chan struct{}, 1), cancel: cancel}
+	stream := &inputStream{wake: make(chan struct{}, 1), cancel: cancel, start: time.Now()}
+	l := &peerLink{stream: stream, adapter: nic.label(), buttons: make(chan struct{}, 1), cancel: cancel}
 	if !support.seamless {
 		rec.Shift = 0
 	}
 	l.duplex = duplex{server: server, peer: other, seamless: support.seamless, screens: support.screens,
 		arrangement: arrangement{alignment: alignment{rec.Side, rec.Shift, rec.Sizes}, calibratable: support.calibratable},
-		emit: func(p frame) {
-			select {
-			case out <- p:
-			default:
-				cancel()
-			}
-		},
+		emit:        stream.emit,
 		save: func(v alignment) error {
 			return changeBond(ctx, rec.Key, func(b *bond) {
 				b.Side, b.Shift = v.side, v.shift
@@ -476,7 +475,7 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 			}
 		})
 	}()
-	go func() { defer cancel(); transmitFramesContext(ctx, c, out) }()
+	go stream.transmit(ctx, c, support.extended)
 	show := func(v clipView) {
 		a.ui(func() {
 			if connected == l && ctx.Err() == nil {
@@ -485,9 +484,29 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 		})
 	}
 	if server && listener != nil || !server && r.hello[3] == clipProtocol && le.Uint16(r.hello[1:]) >= 1024 {
-		go runClipboard(ctx, c, nic, listener, r.hello, rec.Key, l.buttons, show)
+		go runClipboard(ctx, c, nic, listener, r.hello, rec.Key, l.buttons, show, support.extended)
 	} else {
 		show(clipUnsupported)
+	}
+	var inbox inputQueue
+	// One queued UI callback per burst. Drain a bounded batch to yield to
+	// local events. The last pop re-arms the empty-to-nonempty notification.
+	var drain func()
+	drain = func() {
+		for range 32 {
+			f, ok, more := inbox.pop()
+			if !ok || connected != l || ctx.Err() != nil {
+				return
+			}
+			if l.incomingFrame(f) != nil {
+				cancel()
+				return
+			}
+			if !more {
+				return
+			}
+		}
+		go a.ui(drain)
 	}
 	for {
 		f, e := read(c)
@@ -495,17 +514,22 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 			return e
 		}
 		if f[0] == ping {
+			if support.extended {
+				stream.heartbeat(f)
+			}
 			continue
 		}
-		a.ui(func() {
-			if connected == l && ctx.Err() == nil && l.incomingFrame(f) != nil {
-				cancel()
-			}
-		})
+		notify, ok := inbox.push(f)
+		if !ok {
+			return errors.New("接收队列已满，正在重新连接…")
+		}
+		if notify {
+			a.ui(drain)
+		}
 	}
 }
 
-func runClipboard(ctx context.Context, control *tls.Conn, nic lanAdapter, ln *net.TCPListener, hello frame, pairKey []byte, buttons chan struct{}, show func(clipView)) {
+func runClipboard(ctx context.Context, control *tls.Conn, nic lanAdapter, ln *net.TCPListener, hello frame, pairKey []byte, buttons chan struct{}, show func(clipView), extended bool) {
 	peer := control.RemoteAddr().(*net.TCPAddr).IP
 	key := clipKey(control)
 	addr := net.JoinHostPort(peer.String(), strconv.Itoa(int(le.Uint16(hello[1:]))))
@@ -538,7 +562,7 @@ func runClipboard(ctx context.Context, control *tls.Conn, nic lanAdapter, ln *ne
 			s, err = dial.DialContext(ctx, "tcp4", addr)
 		}
 		if err == nil {
-			pairedClipboard(ctx, s, ln != nil, pairKey, buttons, show)
+			pairedClipboard(ctx, s, ln != nil, pairKey, buttons, show, extended)
 		}
 		show(clipRetry)
 		if ln == nil {

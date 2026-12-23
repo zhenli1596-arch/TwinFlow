@@ -79,6 +79,7 @@ static CGEventFlags flags(void){
 // The CLI self-test never starts the app, a network session or an input tap.
 // It inspects events immediately before the only CGEventPost call.
 static BOOL testing;
+static void startMotionTimer(void);
 static double testTime;
 static double now(void){return testing?testTime:NSProcessInfo.processInfo.systemUptime;}
 static int eventCount;
@@ -206,6 +207,7 @@ static void keyboard(const uint8_t *b){
         beginRepeat(k,t);
     }
     memcpy(held,next,sizeof held);
+    if(repeating.usage)startMotionTimer();
 }
 static void shortcut(int action){
     int codes[]={-1,33,30,-1,13,24,27,8,9,-1};
@@ -260,6 +262,7 @@ static void wheel(int src,int v,int h,BOOL systemReversed){
     // Only the timer advances idle axes. Pointer reports must not drive scrolling.
     scroll(src,v?scrollStep(&axes[src][0],v,t,p,smooth):0,
                h?scrollStep(&axes[src][1],h,t,p,smooth):0);
+    if(smooth>0)startMotionTimer();
 }
 static BOOL discreteWheel(CGEventRef e){
     return !CGEventGetIntegerValueField(e,kCGScrollWheelEventIsContinuous)&&
@@ -362,6 +365,17 @@ static void resetRemote(void){
 }
 #import "flow_settings.h"
 #import "flow_source.h"
+static void startMotionTimer(void){
+    static NSTimer *motion;
+    if(testing||preview||motion)return;
+    motion=[NSTimer timerWithTimeInterval:1./120 repeats:YES block:^(NSTimer *timer){
+        tick();
+        if(remote&&repeating.usage&&now()-repeating.confirmed<=.15)return;
+        for(int src=0;src<2;src++)for(int i=0;i<2;i++)if(axes[src][i].velocity)return;
+        [timer invalidate];motion=nil;
+    }];
+    [NSRunLoop.mainRunLoop addTimer:motion forMode:NSRunLoopCommonModes];
+}
 #import "flow_layout.h"
 
 int testInput(void){
@@ -679,10 +693,10 @@ static int readBoard(NSPasteboard *pb,void **ptr,int *size){
         kind=2;d=[pb dataForType:NSPasteboardTypePNG];
         if(!d){
             NSData *t=[pb dataForType:NSPasteboardTypeTIFF];
-            if(t&&t.length<=68000000)d=[[NSBitmapImageRep imageRepWithData:t] representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+            if(t&&t.length<=68000000){d=t;kind=5;}
         }
     }
-    if(d.length&&d.length<=16*1024*1024){
+    if(d.length&&d.length<=(kind==5?68000000:16*1024*1024)){
         *ptr=malloc(d.length);if(*ptr){memcpy(*ptr,d.bytes,d.length);*size=(int)d.length;}
     }
     return kind;
@@ -694,7 +708,7 @@ static int writeBoard(NSPasteboard *pb,int kind,const void *ptr,int size){
         NSMutableArray *urls=[NSMutableArray array];
         for(NSString *path in [s componentsSeparatedByString:@"\0"]){
             if(!path.isAbsolutePath)return 0;
-            [urls addObject:[NSURL fileURLWithPath:path isDirectory:NO]];
+            [urls addObject:[NSURL fileURLWithPath:path isDirectory:[path hasSuffix:@"/"]]];
         }
         if(!urls.count)return 0;
         [pb clearContents];return [pb writeObjects:urls];
@@ -710,6 +724,18 @@ int clipRead(void **ptr,int *size){
         if(sharing&&clip.state==NSControlStateValueOn)
             kind=readBoard(NSPasteboard.generalPasteboard,ptr,size);
     });
+    // TIFF encoding may take several frames. Keep it off the input thread.
+    if(kind==5)@autoreleasepool{
+        if(!*ptr)return 0;
+        NSData *data=[NSData dataWithBytesNoCopy:*ptr length:*size freeWhenDone:YES];
+        *ptr=NULL;*size=0;
+        NSBitmapImageRep *rep=[NSBitmapImageRep imageRepWithData:data];
+        if(!rep||rep.pixelsHigh<=0||rep.pixelsWide>16000000/rep.pixelsHigh)return 0;
+        NSData *png=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if(!png.length||png.length>16*1024*1024)return 0;
+        *ptr=malloc(png.length);if(!*ptr)return 0;
+        memcpy(*ptr,png.bytes,png.length);*size=(int)png.length;kind=2;
+    }
     return kind;
 }
 int clipWrite(int kind,void *ptr,int size){
@@ -760,15 +786,10 @@ int showUpdate(const char *text,int confirm){
 }
 void finishUpdate(void){
     dispatch_async(dispatch_get_main_queue(),^{
-        NSAlert *a=[NSAlert new];
-        a.messageText=@"新版已安装";
-        a.informativeText=@"退出后请从原位置重新打开 TwinFlow。";
-        [a addButtonWithTitle:@"退出 TwinFlow"];
-        [a runModal];
         [NSApp terminate:nil];
     });
 }
-@interface Controller:NSObject<NSApplicationDelegate>
+@interface Controller:NSObject<NSApplicationDelegate,NSMenuDelegate>
 - (void)start:(id)sender;
 - (void)selectNearby:(NSMenuItem*)sender;
 - (void)refreshConnection;
@@ -813,6 +834,7 @@ static NSString *flowOptionKey(int i){
 @implementation Controller {
     NSWindow *window;
     NSStatusItem *item;
+    NSMenuItem *linkItem;
     NSTextField *values[3];
     NSButton *start;
     NSSwitch *toggle;
@@ -1088,14 +1110,14 @@ static NSString *flowOptionKey(int i){
     tfRow(options,@"双向剪贴板",11);
     clipInfo=tfNote(options,@"",32);
     clip=tfSwitch(options,@"双向剪贴板",31,self,@selector(changeClipboard:));
-    clip.toolTip=@"首次需两端同意。开启后，复制的文字、截图和文件会传到对方，可能包含密码。";
+    clip.toolTip=@"首次需两端同意。复制的内容可能包含密码。文件夹与大小限制可在菜单栏的「剪贴板传输」中设置。";
     cancelClip=tfButton(options,@"取消请求",NSMakeRect(TFContent-105,15,95,32),self,@selector(changeClipboard:));
     setClip(NO,0,@"连接后可同步文字、截图和文件。");
     tfRow(options,@"仅用实体网卡",73);
     adapterInfo=tfNote(options,@"",94);
     networkCheck=tfSwitch(options,@"仅用实体网卡",93,self,@selector(networkMode:));
     networkCheck.state=(preview||hardwareMode())?NSControlStateValueOn:NSControlStateValueOff;
-    networkCheck.toolTip=@"仅允许本机有线和 Wi-Fi，排除 VPN 和虚拟网卡。切换后会自动重连。";
+    networkCheck.toolTip=@"仅允许本机有线和 Wi-Fi，排除 VPN 和虚拟网卡。可在菜单栏的「连接网卡」中指定网卡。";
     TFGroup *key=[[TFGroup alloc] initWithFrame:NSMakeRect(2,515,39,23)];
     [page addSubview:key];
     NSTextField *text=tfText(key,@"F12",NSMakeRect(0,3,39,17),12,NSFontWeightMedium);
@@ -1187,7 +1209,7 @@ static NSString *flowOptionKey(int i){
         }
     }
     if([args containsObject:@"--linked-view"]||[args containsObject:@"--groups-view"]){
-        adapterInfo.stringValue=@"本机网卡   Wi-Fi · en0";
+        adapterInfo.stringValue=@"本机网卡   Wi-Fi · en0 · 往返 5 ms";
         peerName=@"Studio";sharing=linked=YES;peerMac=NO;side=2;
         [layoutChoice selectItemAtIndex:1];
         setClip(YES,1,@"正在双向同步文字、截图和文件");
@@ -1215,6 +1237,15 @@ static NSString *flowOptionKey(int i){
         info.stringValue=@"等待对方选择这台电脑，也可点「选择设备」主动连接。\n本机 IPv4   192.168.1.10   192.168.50.10";
     }
     if([args containsObject:@"--pending-view"])setClip(YES,-1,@"");
+    if([args containsObject:@"--menu-test"]){
+        NSMenu *test=[NSMenu new];
+        [self menuNeedsUpdate:test];
+        if([test itemWithTitle:@"连接网卡"].submenu.numberOfItems<1 ||
+           [test itemWithTitle:@"剪贴板传输"].submenu.numberOfItems<5 ||
+           [test itemWithTitle:@"本地增强"]==nil ||
+           [test itemWithTitle:@"退出 TwinFlow"]==nil)exit(2);
+        [self menuDidClose:test];
+    }
     NSView *content=layoutSheet?layoutSheet.contentView:view;
     NSView *capture=layoutSheet?content:content.superview;
     if(layoutSheet)capture.wantsLayer=YES;
@@ -1235,6 +1266,7 @@ static NSString *flowOptionKey(int i){
         exit(data.length&&fwrite(data.bytes,1,data.length,stdout)==data.length?0:1);
     }];
 }
+#import "flow_menu.h"
 - (void)applicationDidFinishLaunching:(NSNotification*)n {
     preview=[NSProcessInfo.processInfo.arguments containsObject:@"--preview"];
     NSArray *args=NSProcessInfo.processInfo.arguments;
@@ -1251,7 +1283,7 @@ static NSString *flowOptionKey(int i){
     [menu addItem:NSMenuItem.separatorItem];
     [menu addItemWithTitle:@"退出 TwinFlow" action:@selector(terminate:) keyEquivalent:@"q"].target=NSApp;
     item.menu=menu;
-    NSMenu *main=[NSMenu new];NSMenuItem *app=[NSMenuItem new];[main addItem:app];app.submenu=[menu copy];
+    NSMenu *main=[NSMenu new];NSMenuItem *app=[NSMenuItem new];[main addItem:app];app.submenu=[menu copy];menu.delegate=self;
     NSMenuItem *edit=[NSMenuItem new];[main addItem:edit];edit.submenu=[[NSMenu alloc]initWithTitle:@"编辑"];
     [edit.submenu addItemWithTitle:@"复制" action:@selector(copy:) keyEquivalent:@"c"];
     [edit.submenu addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
@@ -1263,26 +1295,22 @@ static NSString *flowOptionKey(int i){
     for(NSString *event in @[@"com.apple.screenIsLocked",@"com.apple.screenIsUnlocked"])
         [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(sessionState:) name:event object:nil];
     [window center];[self show:nil];
+    settingsReady();
     requestUpdate(0);
     if([NSUserDefaults.standardUserDefaults boolForKey:@"localEnhancement"])[self toggle:nil];
     if(bondState()==1){
         if(CGPreflightPostEventAccess())[self start:nil];
         else info.stringValue=@"已有配对。请点击开始共享，根据系统提示授权后重连。";
     }
-    NSTimer *timer=[NSTimer timerWithTimeInterval:1./120 repeats:YES block:^(NSTimer *t){
-        if(!local&&!sharing)return;
-        static double checked;
-        if(now()-checked>1){
-            checked=now();
-            if(!CGPreflightPostEventAccess()){
-                if(local)[self toggle:nil];
-                if(sharing)[self start:nil];
-                info.stringValue=@"控制权限已失效，已停止共享和本地增强";return;
-            }
+    NSTimer *timer=[NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *t){
+        if(linkItem||(linked&&window.visible))[self updateLinkLabel];
+        if((local||sharing)&&!CGPreflightPostEventAccess()){
+            if(local)[self toggle:nil];
+            if(sharing)[self start:nil];
+            info.stringValue=@"控制权限已失效，已停止共享和本地增强";
         }
-        sendingTick(now());
-        tick();
     }];
+    timer.tolerance=.1;
     [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
 }
 @end

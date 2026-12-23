@@ -91,15 +91,15 @@ func adapters(strict bool) []lanAdapter {
 	}
 	return result
 }
-func targets() []lanAdapter { return adapters(physicalOnly()) }
+func targets() []lanAdapter { return orderedAdapters(adapters(physicalOnly()), options().Interface) }
 func (n lanAdapter) accepts(src net.IP, index int) bool {
 	return (!n.strict || (n.kind != "" && n.index == index)) && neighbors(src, []net.IPNet{n.IPNet})
 }
 func (n lanAdapter) same(other lanAdapter) bool {
-	return n.index == other.index && n.kind == other.kind && n.name == other.name && n.IP.Equal(other.IP) && slices.Equal(n.Mask, other.Mask)
+	return n.strict == other.strict && n.index == other.index && n.kind == other.kind && n.name == other.name && n.IP.Equal(other.IP) && slices.Equal(n.Mask, other.Mask)
 }
 func (n lanAdapter) current() bool {
-	return slices.ContainsFunc(adapters(n.strict), n.same)
+	return slices.ContainsFunc(targets(), n.same)
 }
 func (n lanAdapter) tcpDialer(timeout time.Duration) net.Dialer {
 	return net.Dialer{Timeout: timeout, LocalAddr: &net.TCPAddr{IP: n.IP}, Control: n.control}

@@ -4,6 +4,8 @@
 
 static CFMachPortRef boundaryTap,sendTap;
 static BOOL cursorHidden,sendSwap;
+static NSTimer *sendClock;
+static void sendingTick(double time);
 static void showDirection(void){
     if(!linked)return;
     NSString *direction=@[@"左侧",@"右侧",@"上方",@"下方"][side-1];
@@ -41,6 +43,7 @@ static void placeHome(CGPoint target){
 static void returnToPoint(CGPoint target){
     if(!sending)return;
     sending=NO;armed=0;
+    [sendClock invalidate];sendClock=nil;
     placeHome(target);
     if(cursorHidden)CGDisplayShowCursor(CGMainDisplayID());
     cursorHidden=NO;
@@ -132,6 +135,8 @@ static BOOL takeControl(int ratio){
     sendSwap=!peerMac&&swapCtrlWin;
     cursorHidden=CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
     sending=YES;
+    sendClock=[NSTimer timerWithTimeInterval:.05 repeats:YES block:^(NSTimer *timer){sendingTick(now());}];
+    [NSRunLoop.mainRunLoop addTimer:sendClock forMode:NSRunLoopCommonModes];
     macForward(1,ratio,0);
     dispatch_async(dispatch_get_main_queue(),^{showDirection();});
     return YES;
@@ -189,9 +194,7 @@ void disconnectScreen(int id){
     refreshConnection();
 }
 static void sendingTick(double time){
-    static double last;
-    if(!sending||time-last<.05)return;
-    last=time;
+    if(!sending)return;
     if(!sendTap||!CGEventTapIsEnabled(sendTap)||!boundaryTap||!CGEventTapIsEnabled(boundaryTap)||IsSecureEventInputEnabled()){
         yieldControl();return;
     }

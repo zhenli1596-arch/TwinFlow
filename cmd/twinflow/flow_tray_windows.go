@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"syscall"
 	"unsafe"
 )
@@ -11,6 +12,9 @@ const (
 	wmTray        = 0x8012
 	wmTrayRefresh = 0x8013
 	trayUpdate    = 5
+	trayClip      = 6
+	trayFolders   = 7
+	trayAdapter   = 100
 	trayOpen      = 1
 	trayPause     = 2
 	trayExit      = 3
@@ -126,7 +130,51 @@ func trayMenu() {
 	}
 	defer win("DestroyMenu", menu)
 	add := func(id uintptr, s string) { win("AppendMenuW", menu, 0, id, uintptr(unsafe.Pointer(wide(s)))) }
+	if ui.Connected {
+		win("AppendMenuW", menu, 1, 0, uintptr(unsafe.Pointer(wide(ui.Name+" · "+linkSummary()))))
+		win("AppendMenuW", menu, 0x800, 0, 0)
+	}
 	add(trayOpen, "打开 TwinFlow")
+	if ui.Connected && ui.Clip.clickable() {
+		title := "开启双向剪贴板…"
+		if ui.Clip.checked() {
+			title = "关闭双向剪贴板"
+		} else if ui.Clip == clipWaiting {
+			title = "取消剪贴板请求"
+		}
+		add(trayClip, title)
+	}
+	opt := options()
+	choices := adapterChoices(opt.Interface)
+	submenu := func(label string) uintptr {
+		sub := win("CreatePopupMenu")
+		if sub != 0 && win("AppendMenuW", menu, 0x10, sub, uintptr(unsafe.Pointer(wide(label)))) != 0 {
+			return sub
+		}
+		if sub != 0 {
+			win("DestroyMenu", sub)
+		}
+		return 0
+	}
+	choice := func(parent, id uintptr, title string, checked bool) {
+		var flag uintptr
+		if checked {
+			flag = 8
+		}
+		win("AppendMenuW", parent, flag, id, uintptr(unsafe.Pointer(wide(title))))
+	}
+	if sub := submenu("剪贴板传输"); sub != 0 {
+		choice(sub, trayFolders, "允许发送文件夹", opt.Folders)
+		win("AppendMenuW", sub, 0x800, 0, 0)
+		for _, n := range []int{4, 16, 64} {
+			choice(sub, uintptr(10+n), fmt.Sprintf("每批最多 %d MiB", n), opt.MiB == n)
+		}
+	}
+	if sub := submenu("连接网卡"); sub != 0 {
+		for i, c := range choices {
+			choice(sub, uintptr(trayAdapter+i), c.label, c.name == opt.Interface)
+		}
+	}
 	add(trayUpdate, "检查更新…")
 	if ui.Trusted && !ui.Manual && ui.Pin == "" {
 		switch {
@@ -145,7 +193,46 @@ func trayMenu() {
 	win("SetForegroundWindow", ui.window)
 	id := win("TrackPopupMenu", menu, 0x102, uintptr(pt.x), uintptr(pt.y), 0, ui.window, 0)
 	win("PostMessageW", ui.window, 0, 0, 0)
+	confirm := func(text string) bool {
+		return win("MessageBoxW", ui.window, uintptr(unsafe.Pointer(wide(text))), uintptr(unsafe.Pointer(wide("TwinFlow"))), 0x124) == 6
+	}
+	if id >= trayAdapter && int(id-trayAdapter) < len(choices) {
+		if active || ui.Receiving || ui.Pin != "" || ui.Calibrating {
+			return
+		}
+		name := choices[id-trayAdapter].name
+		if name == opt.Interface {
+			return
+		}
+		if chooseAdapter(name) != nil {
+			ui.Status = "网卡已不可用或无法保存。"
+			showPanel()
+			redraw()
+			return
+		}
+		refreshAdapter()
+		redraw()
+		return
+	}
 	switch id {
+	case trayClip:
+		if ui.Clip.checked() || ui.Clip == clipWaiting || confirm("开启双向剪贴板后，新复制的文字、截图和文件可能包含密码和私人资料。继续吗？") {
+			invoke(clipID)
+		}
+	case trayFolders, 14, 26, 74:
+		if id == trayFolders {
+			if !opt.Folders && !confirm("开启后，复制的整个文件夹（包括子目录和隐藏文件）将通过已开启的双向剪贴板发给对方。继续吗？") {
+				return
+			}
+			opt.Folders = !opt.Folders
+		} else {
+			opt.MiB = int(id) - 10
+		}
+		if saveOptions(opt) != nil {
+			ui.Status = "无法保存剪贴板设置。"
+			showPanel()
+			redraw()
+		}
 	case trayUpdate:
 		checkUpdates(true)
 	case trayOpen:

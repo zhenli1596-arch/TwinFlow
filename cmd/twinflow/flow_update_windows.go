@@ -2,7 +2,13 @@
 
 package main
 
-import "unsafe"
+import (
+	"os"
+	"strconv"
+	"syscall"
+	"time"
+	"unsafe"
+)
 
 func updateAlert(message string, confirm bool) bool {
 	done := make(chan bool, 1)
@@ -22,11 +28,22 @@ func updateAlert(message string, confirm bool) bool {
 	})
 	return <-done
 }
-func updateInstalled() {
-	dispatch(ui.window, func() {
-		returnLocal()
-		ui.menuOpen = true
-		win("MessageBoxW", ui.window, uintptr(unsafe.Pointer(wide("新版已安装。确定后退出，请从原位置重新打开 TwinFlow。"))), uintptr(unsafe.Pointer(wide("TwinFlow 更新"))), 0x10040)
-		exitFlow()
-	})
+func updateInstalled() { dispatch(ui.window, exitFlow) }
+
+// Wait before the single-instance check so the new process never mistakes
+// the retiring settings window for another copy of itself.
+func awaitUpdateExit() {
+	if len(os.Args) != 3 || os.Args[1] != "--after-update" {
+		return
+	}
+	pid, err := strconv.ParseUint(os.Args[2], 10, 32)
+	if err != nil || pid == 0 {
+		return
+	}
+	h, err := syscall.OpenProcess(syscall.SYNCHRONIZE, false, uint32(pid))
+	if err != nil {
+		return
+	}
+	defer syscall.CloseHandle(h)
+	syscall.WaitForSingleObject(h, uint32(15*time.Second/time.Millisecond))
 }

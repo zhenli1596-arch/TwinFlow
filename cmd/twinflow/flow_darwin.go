@@ -14,6 +14,7 @@ import (
 
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
@@ -350,7 +351,7 @@ func (q quartz) clip(v clipView) {
 }
 
 func clipVersion() int64 { return int64(C.clipVersion()) }
-func clipRead() (byte, []byte) {
+func clipRead(extended bool) (byte, []byte) {
 	var ptr unsafe.Pointer
 	var n C.int
 	k := C.clipRead(&ptr, &n)
@@ -365,7 +366,7 @@ func clipRead() (byte, []byte) {
 		for j, p := range fields {
 			paths[j] = string(p)
 		}
-		b = clipboard.PackFiles(paths)
+		b = packSelection(paths, extended)
 	}
 	return byte(k), b
 }
@@ -378,6 +379,11 @@ func clipWrite(k byte, b []byte) bool {
 		paths, err := clipboard.StageFiles(dir, b)
 		if err != nil {
 			return false
+		}
+		for j, path := range paths {
+			if st, e := os.Stat(path); e == nil && st.IsDir() {
+				paths[j] += "/"
+			}
 		}
 		b = []byte(strings.Join(paths, "\x00"))
 	}
@@ -539,3 +545,48 @@ func writePreview(a arrangement, g diagram, out *C.LayoutPreview) C.int {
 	}
 	return 1
 }
+
+func clipNotified() bool { return false }
+
+//export connectionLabel
+func connectionLabel() *C.char { return C.CString(linkSummary()) }
+
+//export menuOptions
+func menuOptions() *C.char {
+	opt := options()
+	var choices [][2]string
+	for _, c := range adapterChoices(opt.Interface) {
+		choices = append(choices, [2]string{c.name, c.label})
+	}
+	b, _ := json.Marshal(struct {
+		localOptions
+		Choices [][2]string
+	}{opt, choices})
+	return C.CString(string(b))
+}
+
+//export menuOption
+func menuOption(value C.int, name *C.char) C.int {
+	var err error
+	if name != nil {
+		err = chooseAdapter(C.GoString(name))
+	} else {
+		opt := options()
+		switch v := int(value); v {
+		case 0, 1:
+			opt.Folders = v == 1
+		case 4, 16, 64:
+			opt.MiB = v
+		default:
+			return 0
+		}
+		err = saveOptions(opt)
+	}
+	if err != nil {
+		return 0
+	}
+	return 1
+}
+
+//export settingsReady
+func settingsReady() { cleanAfterLaunch() }

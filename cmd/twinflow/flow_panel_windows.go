@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	linkTimer      = 3
 	wmUI           = 0x8010
 	wmRefreshPanel = 0x8011
 )
@@ -224,6 +225,7 @@ func watchWindows(addr string) {
 			ui.Scanning = false
 			ui.Connected = true
 			ui.Adapter = connected.adapter
+			win("SetTimer", ui.window, linkTimer, 1000, 0)
 			ui.Manual = false
 			ui.Paused = false
 			ui.rec = b
@@ -245,6 +247,7 @@ func watchWindows(addr string) {
 			ui.Plan = arrangement{}
 			ui.Connected = false
 			ui.Adapter = ""
+			win("KillTimer", ui.window, linkTimer)
 			ui.Receiving = false
 			ui.Clip = clipUnavailable
 			ui.Status = "已恢复本机控制，等待对方重新连接。"
@@ -385,16 +388,7 @@ func invoke(id int) {
 			ui.Status = "无法保存网卡设置。"
 			break
 		}
-		ui.scan++
-		ui.Scanning = false
-		ui.devices = nil
-		ui.Count = 0
-		ui.selectedIP = ""
-		disconnect("网卡设置已更新。")
-		load()
-		if !ui.Paused && !ui.Manual {
-			scan()
-		}
+		refreshAdapter()
 	case clipID:
 		if ui.Connected && ui.Clip.clickable() {
 			toggleClip()
@@ -579,6 +573,12 @@ func panelProc(h, id, w, l uintptr) uintptr {
 			}
 		}
 		return 0
+	case 0x031D: // WM_CLIPBOARDUPDATE
+		select {
+		case clipboardChanged <- struct{}{}:
+		default:
+		}
+		return 0
 	case wmUI:
 		select {
 		case f := <-queue:
@@ -596,6 +596,15 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		if w == repeatTimer && connected != nil && connected.receiving {
 			if s, ok := connected.screen.(*winScreen); ok && !s.kb.tick(time.Now()) {
 				connected.cancel()
+			}
+			return 0
+		}
+		if w == linkTimer {
+			if connected != nil && ui.Connected && win("IsWindowVisible", ui.window) != 0 {
+				if label := linkSummary(); ui.Adapter != label {
+					ui.Adapter = label
+					redraw()
+				}
 			}
 			return 0
 		}
@@ -675,6 +684,7 @@ func panelProc(h, id, w, l uintptr) uintptr {
 	return win("DefWindowProcW", h, id, w, l)
 }
 func runPanel(inst uintptr) error {
+	awaitUpdateExit()
 	name := wide("TwinFlowSettings")
 	if prev := win("FindWindowW", uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(wide("TwinFlow")))); prev != 0 {
 		win("ShowWindowAsync", prev, 9)
@@ -727,6 +737,10 @@ func runPanel(inst uintptr) error {
 		return fmt.Errorf("无法创建连接控件")
 	}
 	initTray(cls.icon)
+	cleanAfterLaunch()
+	if win("AddClipboardFormatListener", ui.window) != 0 {
+		clipboardListener.Store(true)
+	}
 	checkUpdates(false)
 	defer removeTray()
 	win("SetTimer", ui.window, 1, 6000, 0)
@@ -757,4 +771,17 @@ func runPanel(inst uintptr) error {
 		win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
 	}
 	return nil
+}
+
+func refreshAdapter() {
+	ui.scan++
+	ui.Scanning = false
+	ui.devices = nil
+	ui.Count = 0
+	ui.selectedIP = ""
+	disconnect("网卡设置已更新。")
+	load()
+	if !ui.Paused && !ui.Manual {
+		scan()
+	}
 }

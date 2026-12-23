@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -57,12 +58,33 @@ func downloadUpdate(ctx context.Context, name string, limit int64) ([]byte, erro
 	return b, nil
 }
 
-func installUpdate(data []byte, release updater.Release) error {
+func installedPath() (string, error) {
 	app, e := os.Executable()
 	if e != nil {
-		return e
+		return "", e
 	}
 	app, e = filepath.EvalSymlinks(app)
+	if e != nil {
+		return "", e
+	}
+	if runtime.GOOS == "darwin" {
+		if !strings.HasSuffix(app, "/TwinFlow.app/Contents/MacOS/TwinFlow") {
+			return "", errors.New("请从 TwinFlow.app 启动。")
+		}
+		app = strings.TrimSuffix(app, "/Contents/MacOS/TwinFlow")
+	} else if filepath.Base(app) != "TwinFlow.exe" {
+		return "", errors.New("请保留文件名 TwinFlow.exe。")
+	}
+	return app, nil
+}
+func cleanAfterLaunch() {
+	if app, e := installedPath(); e == nil {
+		go updater.Cleanup(app)
+	}
+}
+
+func installUpdate(data []byte, release updater.Release) error {
+	app, e := installedPath()
 	if e != nil {
 		return e
 	}
@@ -70,12 +92,6 @@ func installUpdate(data []byte, release updater.Release) error {
 	hash := release.Windows
 	if mac {
 		hash = release.Mac
-		if !strings.HasSuffix(app, "/TwinFlow.app/Contents/MacOS/TwinFlow") {
-			return errors.New("请从 TwinFlow.app 启动。")
-		}
-		app = strings.TrimSuffix(app, "/Contents/MacOS/TwinFlow")
-	} else if filepath.Base(app) != "TwinFlow.exe" {
-		return errors.New("请保留文件名 TwinFlow.exe。")
 	}
 	next, e := updater.Stage(data, hash, filepath.Dir(app), mac)
 	if e != nil {
@@ -91,7 +107,24 @@ func installUpdate(data []byte, release updater.Release) error {
 			return errors.New("更新包版本不符。")
 		}
 	}
-	return updater.Replace(app, next)
+	if e = updater.Replace(app, next); e != nil {
+		return e
+	}
+	pid := strconv.Itoa(os.Getpid())
+	cmd := exec.Command(app, "--after-update", pid)
+	if mac {
+		// LaunchServices must see the old menu bar process terminate first.
+		// The PID and bundle path are positional arguments, never shell source.
+		cmd = exec.Command("/bin/sh", "-c", `i=0; while [ "$i" -lt 150 ]; do
+    i=$((i+1))
+    if ! kill -0 "$1" 2>/dev/null; then exec /usr/bin/open "$2"; fi
+    sleep 0.1
+  done`, "TwinFlow", pid, app)
+	}
+	if e = cmd.Start(); e != nil {
+		return errors.New("新版已安装，请退出后从原位置手动打开。")
+	}
+	return cmd.Process.Release()
 }
 
 func checkUpdates(manual bool) {
@@ -130,7 +163,7 @@ func runUpdate(manual bool) (error, bool) {
 		}
 		return nil, false
 	}
-	if !updateAlert("发现 TwinFlow "+r.Version+"（当前 "+updater.Version+"）。下载并安装后将退出应用，请重新打开。现在更新吗？", true) {
+	if !updateAlert("发现 TwinFlow "+r.Version+"（当前 "+updater.Version+"）。安装后将自动重启，键鼠共享会短暂中断。现在更新吗？", true) {
 		return nil, false
 	}
 	file := "windows.zip"

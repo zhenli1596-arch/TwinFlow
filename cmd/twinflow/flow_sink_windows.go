@@ -101,9 +101,6 @@ func (s *winScreen) enter(l landing) error {
 	win("SystemParametersInfoW", 0xa, 0, uintptr(unsafe.Pointer(&speed)), 0)
 	s.kb = pcKeyboard{key: pcPress, delay: time.Duration(250*(min(delay, 3)+1)) * time.Millisecond,
 		step: time.Duration(float64(time.Second) / (2.5 + 27.5*float64(min(speed, 31))/31))}
-	if win("SetTimer", ui.window, repeatTimer, 12, 0) == 0 {
-		return errors.New("键盘计时器不可用")
-	}
 	ui.Status = "对方正在控制这台电脑。可从托盘断开连接。"
 	x, y := ui.Side.point(edgeRow(l.ratio, ui.Side.span(w, h)), l.inset, w, h)
 	if l.absolute != nil {
@@ -121,7 +118,15 @@ func (s *winScreen) scrollPixels(v, h int16) error {
 }
 func (s *winScreen) report(key bool, b []byte) error {
 	if key {
-		return s.kb.update(b, time.Now())
+		prev := s.kb.repeat
+		err := s.kb.update(b, time.Now())
+		if prev == 0 && s.kb.repeat != 0 && win("SetTimer", ui.window, repeatTimer, 12, 0) == 0 {
+			return errors.New("键盘计时器不可用")
+		}
+		if prev != 0 && s.kb.repeat == 0 {
+			win("KillTimer", ui.window, repeatTimer)
+		}
+		return err
 	}
 	return s.mouse.update(b)
 }

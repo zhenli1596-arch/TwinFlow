@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"time"
@@ -30,7 +31,7 @@ type item struct {
 }
 
 func validClip(i item) bool {
-	if len(i.b) == 0 || len(i.b) > clipboard.Limit {
+	if len(i.b) == 0 || len(i.b) > clipboard.MaxBatch || (i.k != filesItem && len(i.b) > clipboard.Limit) {
 		return false
 	}
 	switch i.k {
@@ -46,23 +47,43 @@ func validClip(i item) bool {
 	return false
 }
 func readClip(r io.Reader) (item, error) {
+	return readClipData(r, false, nil)
+}
+func readClipData(r io.Reader, extended bool, progress func(int)) (item, error) {
 	var h [5]byte
 	if _, e := io.ReadFull(r, h[:]); e != nil {
 		return item{}, e
 	}
 	n := le.Uint32(h[1:])
-	if n == 0 || n > clipboard.Limit || h[0] < 1 || h[0] > clipControl || (h[0] == clipControl && n != 1) {
+	limit := uint32(clipboard.Limit)
+	if extended && h[0] == filesItem {
+		limit = clipboard.MaxBatch
+	}
+	if n == 0 || n > limit || h[0] < 1 || h[0] > clipControl || (h[0] == clipControl && n != 1) {
 		return item{}, errors.New("invalid clipboard header")
 	}
 	i := item{h[0], make([]byte, n)}
-	_, e := io.ReadFull(r, i.b)
-	if e == nil && !validClip(i) {
-		e = errors.New("invalid clipboard data")
+	for pos := 0; pos < int(n); {
+		end := min(pos+(256<<10), int(n))
+		if _, e := io.ReadFull(r, i.b[pos:end]); e != nil {
+			return item{}, e
+		}
+		pos = end
+		if progress != nil && n >= 1<<20 {
+			progress(pos * 100 / int(n))
+		}
 	}
-	return i, e
+	if !extended && i.k == filesItem && i.b[0] == 0 {
+		return item{}, errors.New("unexpected folder frame")
+	}
+	if !validClip(i) {
+		return item{}, errors.New("invalid clipboard data")
+	}
+	return i, nil
 }
 
 const (
+	clipBusy     byte = 255 // local read result only
 	filesItem    byte = 3
 	clipControl  byte = 4
 	clipProtocol byte = 5
@@ -90,11 +111,23 @@ const (
 	clipWriteFailed
 )
 
-func (v clipView) checked() bool { return v == clipActive || v == clipSkipped || v == clipWriteFailed }
+// Encode transient progress in the existing UI state channel.
+const clipSending clipView = 100
+const clipReceiving clipView = 300
+
+func (v clipView) checked() bool {
+	return v >= clipSending || v == clipActive || v == clipSkipped || v == clipWriteFailed
+}
 func (v clipView) clickable() bool {
 	return v.checked() || v == clipIdle || v == clipWaiting || v == clipRequested
 }
 func (v clipView) message() string {
+	if v >= clipReceiving {
+		return fmt.Sprintf("正在接收  %d%%", v-clipReceiving)
+	}
+	if v >= clipSending {
+		return fmt.Sprintf("正在发送  %d%%", v-clipSending)
+	}
 	switch v {
 	case clipIdle:
 		return "开启后双向同步文字、截图和文件，可能包含密码"
@@ -109,7 +142,7 @@ func (v clipView) message() string {
 	case clipUnsupported:
 		return "剪贴板不可用，请重新连接"
 	case clipSkipped:
-		return "文件未发送。仅支持普通文件，最多 32 个、共 16 MiB"
+		return "未发送。请检查大小、文件夹开关、名称和对方版本"
 	case clipWriteFailed:
 		return "未能写入剪贴板，请重新复制"
 	default:
@@ -163,14 +196,15 @@ func (s clipState) fromPeer(m clipMode) clipState {
 }
 
 type clipDevice struct {
-	version func() int64
-	read    func() (byte, []byte)
-	write   func(byte, []byte) bool
-	save    func(clipMode) error
-	show    func(clipView)
+	extended bool
+	version  func() int64
+	read     func() (byte, []byte)
+	write    func(byte, []byte) bool
+	save     func(clipMode) error
+	show     func(clipView)
 }
 
-func pairedClipboard(ctx context.Context, c net.Conn, server bool, key []byte, buttons <-chan struct{}, show func(clipView)) {
+func pairedClipboard(ctx context.Context, c net.Conn, server bool, key []byte, buttons <-chan struct{}, show func(clipView), extended bool) {
 	defer c.Close()
 	b, err := loadBond()
 	if err != nil || !bytes.Equal(b.Key, key) || len(key) != 32 {
@@ -179,21 +213,36 @@ func pairedClipboard(ctx context.Context, c net.Conn, server bool, key []byte, b
 	if dir, e := clipboard.FileCache(); e == nil {
 		clipboard.CleanBatches(dir, time.Now(), 8)
 	}
-	device := clipDevice{clipVersion, clipRead, clipWrite, func(m clipMode) error {
+	device := clipDevice{extended: extended, version: clipVersion, read: func() (byte, []byte) { return clipRead(extended) }, write: clipWrite, save: func(m clipMode) error {
 		return changeBond(ctx, key, func(b *bond) { b.Clip = m })
-	}, show}
+	}, show: show}
 	syncClip(ctx, c, server, b.Clip, buttons, device, 200*time.Millisecond)
 }
 
 func writeClip(c net.Conn, i item) error {
+	return sendClip(c, i, nil)
+}
+func sendClip(c net.Conn, i item, progress func(clipView)) error {
 	h := [5]byte{i.k}
 	le.PutUint32(h[1:], uint32(len(i.b)))
 	c.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	if _, err := c.Write(h[:]); err != nil {
 		return err
 	}
-	_, err := c.Write(i.b)
-	return err
+	for pos := 0; pos < len(i.b); {
+		end := min(pos+(256<<10), len(i.b))
+		if pos > 0 {
+			c.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		}
+		if _, err := c.Write(i.b[pos:end]); err != nil {
+			return err
+		}
+		pos = end
+		if progress != nil && len(i.b) >= 1<<20 {
+			progress(clipSending + clipView(pos*100/len(i.b)))
+		}
+	}
+	return nil
 }
 func clipCommand(m clipMode) item { return item{clipControl, []byte{byte(m)}} }
 
@@ -216,10 +265,16 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 	}
 	c.SetDeadline(time.Time{})
 	incoming := make(chan item, 1)
+	progress := make(chan int, 1)
 	go func() {
 		defer cancel()
 		for {
-			i, e := readClip(c)
+			i, e := readClipData(c, d.extended, func(p int) {
+				select {
+				case progress <- p:
+				default:
+				}
+			})
 			if e != nil {
 				return
 			}
@@ -251,17 +306,46 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 	if !update(state.initial()) {
 		return
 	}
-	tick := time.NewTicker(interval)
+	tick := time.NewTimer(interval)
 	defer tick.Stop()
+	var timer <-chan time.Time
+	var changes <-chan struct{}
+	schedule := func() {
+		timer = nil
+		changes = nil
+		if state.view() != clipActive {
+			tick.Stop()
+			return
+		}
+		delay := interval
+		if interval == 200*time.Millisecond && clipNotified() {
+			changes = clipboardChanged
+			delay = 3 * time.Second
+		}
+		tick.Reset(delay)
+		timer = tick.C
+	}
+	schedule()
+	lastProgress := time.Time{}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case p := <-progress:
+			if state.view() == clipActive && time.Since(lastProgress) >= 80*time.Millisecond {
+				d.show(clipReceiving + clipView(p))
+				lastProgress = time.Now()
+			}
 		case <-buttons:
 			if !update(state.click()) || writeClip(c, clipCommand(state.local)) != nil {
 				return
 			}
+			schedule()
 		case i := <-incoming:
+			select {
+			case <-progress:
+			default:
+			}
 			if ctx.Err() != nil {
 				return
 			}
@@ -269,6 +353,7 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 				if !update(state.fromPeer(clipMode(i.b[0]))) {
 					return
 				}
+				schedule()
 			} else if state.view() == clipActive {
 				ok := d.write(i.k, i.b)
 				last = d.version()
@@ -278,7 +363,11 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 					d.show(clipActive)
 				}
 			}
-		case <-tick.C:
+		case <-changes:
+			tick.Reset(15 * time.Millisecond)
+			timer = tick.C
+		case <-timer:
+			schedule()
 			if state.view() != clipActive || ctx.Err() != nil {
 				continue
 			}
@@ -290,6 +379,11 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 			if ctx.Err() != nil || d.version() != v {
 				continue
 			}
+			if k == clipBusy {
+				// Keep the version pending, and retry even if the OS emits no new notification.
+				tick.Reset(300 * time.Millisecond)
+				continue
+			}
 			last = v
 			if k == clipControl || !validClip(item{k, b}) {
 				if k == filesItem {
@@ -297,10 +391,28 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 				}
 				continue
 			}
-			if writeClip(c, item{k, b}) != nil {
+			// A directory snapshot can take a while. Honor a pending stop before
+			// sending the first byte, then let the peer see the control frame.
+			select {
+			case <-buttons:
+				if !update(state.click()) || writeClip(c, clipCommand(state.local)) != nil {
+					return
+				}
+				schedule()
+				continue
+			default:
+			}
+			if sendClip(c, item{k, b}, func(v clipView) {
+				if time.Since(lastProgress) >= 80*time.Millisecond {
+					d.show(v)
+					lastProgress = time.Now()
+				}
+			}) != nil {
 				return
 			}
 			d.show(clipActive)
 		}
 	}
 }
+
+var clipboardChanged = make(chan struct{}, 1)

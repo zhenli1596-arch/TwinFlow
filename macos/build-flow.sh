@@ -38,8 +38,8 @@ cat > "$dest/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>TwinFlow</string>
 <key>CFBundleIconFile</key><string>TwinFlow.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.10.1</string>
-<key>CFBundleVersion</key><string>20</string>
+<key>CFBundleShortVersionString</key><string>0.11.0</string>
+<key>CFBundleVersion</key><string>21</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>LSUIElement</key><true/>
 <key>LSMultipleInstancesProhibited</key><true/>

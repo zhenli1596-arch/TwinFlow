@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -403,7 +404,7 @@ func discover(b bond) []nearby {
 			nonce := string(rnd[:])
 			q := probe + nonce
 			sock.SetDeadline(time.Now().Add(1100 * time.Millisecond))
-			if !n.strict && physicalOnly() {
+			if !n.current() {
 				return
 			}
 			if _, e = sock.WriteToUDP([]byte(q+proof(b.Key, q)), &net.UDPAddr{IP: dst, Port: discoverPort}); e != nil {
@@ -439,5 +440,14 @@ func discover(b bond) []nearby {
 			seen[d.Address] = true
 		}
 	}
+	rank := func(d nearby) int {
+		for j, n := range nets {
+			if n.accepts(net.ParseIP(d.Address), n.index) {
+				return j
+			}
+		}
+		return len(nets)
+	}
+	slices.SortStableFunc(found, func(a, b nearby) int { return rank(a) - rank(b) })
 	return found
 }

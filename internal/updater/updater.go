@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-const Version = "0.10.1"
+const Version = "0.11.0"
 const MaxArchive = 32 << 20
 
 type Release struct {
@@ -144,7 +144,7 @@ func Replace(current, next string) error {
 	if e != nil || info.Mode()&os.ModeSymlink != 0 {
 		return errors.New("请从原始应用目录更新")
 	}
-	backup, e := os.MkdirTemp(parent, ".TwinFlow-backup-")
+	backup, e := os.MkdirTemp(parent, backupPrefix)
 	if e != nil {
 		return e
 	}
@@ -160,5 +160,6 @@ func Replace(current, next string) error {
 		os.Remove(backup)
 		return e
 	}
+	recordInstall(old, current)
 	return nil
 }
