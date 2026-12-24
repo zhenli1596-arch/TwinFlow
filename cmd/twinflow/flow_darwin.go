@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"os"
 	"runtime"
 	"strings"
@@ -403,9 +404,20 @@ var sheet struct {
 	drag  *layoutDrag
 }
 
+//export layoutIssue
+func layoutIssue() C.int {
+	if connected != nil && !connected.waitLayout && connected.blockedLayout() {
+		if connected.mapSet.overlap {
+			return 1
+		}
+		return 2
+	}
+	return 0
+}
+
 //export canArrange
 func canArrange() C.int {
-	if connected != nil && connected.arrangement.ready() && !connected.sending && !connected.receiving {
+	if connected != nil && !connected.waitLayout && connected.arrangement.ready() && !connected.sending && !connected.receiving {
 		return 1
 	}
 	return 0
@@ -419,6 +431,9 @@ func previewSizes(local, peer *C.char) C.int {
 	sizes, ok := parseCalibration(C.GoString(local), C.GoString(peer))
 	if !ok {
 		return 0
+	}
+	if sheet.plan.sizes != sizes {
+		sheet.plan.pin = image.Point{}
 	}
 	sheet.plan.sizes = sizes
 	sheet.drag = nil
@@ -450,6 +465,7 @@ func layoutSheetEvent(op C.int, px, py C.double, out *C.LayoutPreview) C.int {
 		}
 	case 5: // centre
 		sheet.plan.shift = 0
+		sheet.plan.pin = image.Point{}
 		sheet.drag = nil
 	case 6, 7: // finish, cancel
 		apply := op == 6 && sheet.owner != nil && connected == sheet.owner && canArrange() != 0
@@ -516,6 +532,9 @@ func writePreview(a arrangement, g diagram, out *C.LayoutPreview) C.int {
 		return 0
 	}
 	out.count, out.joins = C.int(len(parts)), C.int(len(lines))
+	if a.grouped() && len(lines) == 0 && a.desks().overlap {
+		out.overlap = 1
+	}
 	for i, r := range parts {
 		v := &out.tiles[i]
 		v.x, v.y, v.width, v.height = C.double(r.x), C.double(r.y), C.double(r.w), C.double(r.h)

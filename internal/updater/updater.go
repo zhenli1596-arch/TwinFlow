@@ -17,7 +17,7 @@ import (
 	"strings"
 )
 
-const Version = "0.11.1"
+const Version = "0.12.0"
 const MaxArchive = 32 << 20
 
 type Release struct {

@@ -23,6 +23,7 @@ type deskMap struct {
 	home, peer desk
 	shift      image.Point
 	seams      []seam
+	overlap    bool
 }
 
 func (d *duplex) rebuildMap() {
@@ -87,10 +88,16 @@ func (a arrangement) desks() *deskMap {
 		dist = side.border(image.Rect(0, 0, l.w, l.h)) - side.opposite().border(image.Rect(0, 0, r.w, r.h))
 	}
 	m.shift = side.axes(dist, offset)
+	if a.pin != (image.Point{}) {
+		m.shift = a.pin.Add(m.home.layout[0].Min).Sub(m.peer.layout[0].Min)
+	}
 	for j, q := range m.peer.layout {
 		q = q.Add(m.shift)
 		m.peer.layout[j] = q
 		for i, p := range m.home.layout {
+			if p.Overlaps(q) {
+				m.overlap = true
+			}
 			if p.Empty() || q.Empty() {
 				continue
 			}
@@ -105,7 +112,13 @@ func (a arrangement) desks() *deskMap {
 			}
 		}
 	}
+	if m.overlap {
+		m.seams = nil
+	}
 	return m
+}
+func (d *duplex) blockedLayout() bool {
+	return d.waitLayout || (d.mapSet != nil && len(d.mapSet.seams) == 0)
 }
 func atPixel(x, y int) landing { return landing{absolute: &vector{float64(x), float64(y)}} }
 

@@ -12,9 +12,11 @@ static void showDirection(void){
     NSString *direction=@[@"左侧",@"右侧",@"上方",@"下方"][side-1];
     NSString *summary=sending?@"正在控制对方   ·   F12 返回本机":
         remote?@"对方正在控制本机":[NSString stringWithFormat:@"从%@相接的边缘移出，键鼠会一起切换。",direction];
+    int issue=layoutIssue();
+    if(issue)summary=issue==1?@"屏幕重叠，已暂停穿屏。请点「排列屏幕」调整。":@"屏幕未接壤，已暂停穿屏。请调整排列。";
     info.stringValue=summary;
     refreshConnection();
-    statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":@"";
+    statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":issue?@" 穿屏暂停":@"";
     statusItem.button.toolTip=summary;
     networkCheck.enabled=layoutChoice.enabled=!sending&&!remote;
     arrangeButton.enabled=layoutChoice.enabled&&(preview||canArrange());

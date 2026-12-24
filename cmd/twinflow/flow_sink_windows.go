@@ -57,6 +57,12 @@ func (s *winScreen) placed(side edgeSide) {
 	}
 	ui.rec.Side = side
 	ui.Status = "向" + side.label() + "移出相邻边缘可控制对方，移回或按 F12 返回。"
+	if connected != nil && connected.mapSet != nil && connected.blockedLayout() && !connected.waitLayout {
+		ui.Status = "屏幕未接壤，已暂停穿屏。请拖动屏幕调整排列，剪贴板不受影响。"
+		if connected.mapSet.overlap {
+			ui.Status = "屏幕重叠，已暂停穿屏。请拖动屏幕调整排列，剪贴板不受影响。"
+		}
+	}
 	var cur point
 	armed = false
 	if win("GetCursorPos", uintptr(unsafe.Pointer(&cur))) != 0 {

@@ -102,6 +102,7 @@ func (d *layoutDrag) moved(box tile, x, y float64) arrangement {
 		return a
 	}
 	g := a.diagram(box)
+	a.pin = image.Point{}
 	// The other tile moves by the same distance in the other direction as
 	// the pair re-centres. Base every drag sample on the original layout.
 	rx, ry := d.delta.x+2*dx*d.factor, d.delta.y+2*dy*d.factor

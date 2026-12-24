@@ -169,3 +169,32 @@ func TestIdleSession(t *testing.T) {
 	}
 	t.Logf("After %v idle: edge, button, keyboard, return and release OK", idle)
 }
+
+func TestPanelKeyboard(t *testing.T) {
+	var i inputs
+	for _, tc := range []struct {
+		vk, scan, flags uint16
+		want            frame
+		send            bool
+	}{
+		{0x10, 54, 0, frame{keyboard, 32}, true},
+		{'A', 30, 0, frame{keyboard, 32, 0, 4}, true},
+		{'A', 30, 1, frame{keyboard, 32}, true},
+		{0x10, 54, 1, frame{keyboard}, true},
+		{0x11, 29, 2, frame{keyboard, 16}, true},
+		{0x11, 29, 3, frame{keyboard}, true},
+		{0x14, 58, 0, frame{keyboard, 0, 0, 57}, true},
+		{0x14, 58, 1, frame{keyboard}, true},
+		{0xff, 42, 2, frame{}, false},
+		{0x13, 29, 4, frame{}, false},
+		{0x7b, 88, 0, frame{leave}, true},
+	} {
+		var b [16]byte
+		le.PutUint16(b[:], tc.scan)
+		le.PutUint16(b[2:], tc.flags)
+		le.PutUint16(b[6:], tc.vk)
+		if p, ok := i.panelKey(b[:], macOS); ok != tc.send || p != tc.want {
+			t.Fatal(tc, p, ok)
+		}
+	}
+}

@@ -28,7 +28,7 @@
     self.needsDisplay=YES;
     if(finish){
         dragging=NO;
-        [self.window invalidateCursorRectsForView:self];
+        [self refreshSizes];
         [NSCursor.arrowCursor set];
     }
 }
@@ -36,7 +36,7 @@
 - (void)mouseUp:(NSEvent*)e {[self moveScreen:e finish:YES];}
 - (void)centre:(id)sender {
     layoutSheetEvent(5,0,0,NULL);
-    [self.window invalidateCursorRectsForView:self];
+    [self refreshSizes];
     self.needsDisplay=YES;
 }
 - (void)refreshSizes {
@@ -51,7 +51,10 @@
         return;
     }
     layoutSheetEvent(0,0,0,&v);
-    self.note.stringValue=!v.canCalibrate?@"当前按桌面比例排列。两端升级到 0.9 后可校准显示器尺寸。":
+    if(v.joins==0)self.note.textColor=NSColor.systemOrangeColor;
+    self.note.stringValue=v.overlap?@"屏幕重叠，穿屏已暂停。请拖动一组屏幕，直到出现绿线。":
+        !v.joins?@"屏幕未接壤，请拖动一组屏幕，直到出现绿线。":
+        !v.canCalibrate?@"当前按桌面比例排列。两端升级到 0.9 后可校准显示器尺寸。":
         v.count>2?@"主屏尺寸会影响整组屏幕的比例。留空使用自动识别的尺寸。":
         v.physical?@"按实际宽高排列。填入显示器标称的英寸数，或留空使用自动值。":
         @"尺寸不全，暂按桌面比例排列。请补填未识别的显示器尺寸。";

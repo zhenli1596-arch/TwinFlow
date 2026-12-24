@@ -41,6 +41,26 @@ func next(code, msg, data uintptr) uintptr {
 	return r
 }
 
+// Choose exactly one keyboard path for the entire crossing. The panel
+// and the indicator share the same Windows input queue.
+func panelKeys() bool { return localOwner != 0 && localOwner == ui.window }
+
+func panelRawKey(data []byte) {
+	if !validRoute() {
+		returnLocal()
+		return
+	}
+	p, send := state.panelKey(data, connected.peer)
+	if !send {
+		return
+	}
+	if p[0] == leave {
+		returnLocal()
+	} else {
+		post(p)
+	}
+}
+
 func remoteKeyboard(code, msg, data uintptr) uintptr {
 	if code != 0 || !active || data == 0 {
 		return next(code, msg, data)
@@ -142,10 +162,10 @@ func startRoute(row int32, height int) bool {
 	}
 	if validRoute() {
 		mouseHook = win("SetWindowsHookExW", 14, mouseHandler, ui.instance, 0)
-		if mouseHook != 0 {
+		if mouseHook != 0 && !panelKeys() {
 			keyHook = win("SetWindowsHookExW", 13, keyHandler, ui.instance, 0)
 		}
-		if keyHook != 0 && register(true) && validRoute() {
+		if mouseHook != 0 && (panelKeys() || keyHook != 0) && register(true) && validRoute() {
 			win("PostMessageW", ui.window, wmTrayRefresh, 0, 0)
 			return true
 		}

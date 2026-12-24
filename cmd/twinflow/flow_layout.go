@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"image"
 	"math"
 	"slices"
 )
@@ -51,10 +52,11 @@ type alignment struct {
 	side  edgeSide
 	shift int
 	sizes calibration
+	pin   image.Point
 }
 
 func (v alignment) reverse() alignment {
-	return alignment{v.side.opposite(), -v.shift, calibration{v.sizes.Peer, v.sizes.Local}}
+	return alignment{side: v.side.opposite(), shift: -v.shift, sizes: calibration{v.sizes.Peer, v.sizes.Local}, pin: image.Point{}.Sub(v.pin)}
 }
 
 type arrangement struct {
@@ -253,7 +255,7 @@ func (d *duplex) refreshDisplay() error {
 }
 
 func (d *duplex) crossing(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
-	if d.sending || d.receiving {
+	if d.sending || d.receiving || d.blockedLayout() {
 		return 0, false
 	}
 	if !d.seamless {

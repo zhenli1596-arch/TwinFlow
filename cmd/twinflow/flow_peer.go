@@ -271,11 +271,12 @@ const screensFeature = 4
 
 // 0.11 peers support RTT heartbeats and the extended file batch format.
 const streamFeature = 8
+const originFeature = 16
 
-type layoutSupport struct{ seamless, calibratable, screens, extended bool }
+type layoutSupport struct{ seamless, calibratable, screens, extended, origins bool }
 
 func greet(os platform, b bond, port int) frame {
-	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature | screensFeature | streamFeature}
+	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature | screensFeature | streamFeature | originFeature}
 	if port >= 1024 {
 		le.PutUint16(f[1:], uint16(port))
 		f[3] = clipProtocol
@@ -352,13 +353,14 @@ func negotiatePeer(ctx context.Context, r connectionResult, server bool, os plat
 	support := layoutSupport{seamless: seamless, calibratable: seamless && other[8]&sizeFeature != 0}
 	support.extended = other[8]&streamFeature != 0
 	support.screens = support.calibratable && other[8]&screensFeature != 0
+	support.origins = support.screens && other[8]&originFeature != 0
 	if !support.calibratable || !b.Sizes.valid() {
 		b.Sizes = calibration{}
 	}
 	if seamless {
 		b.Shift = min(65535, max(-65535, b.Shift))
 		if server {
-			v := alignment{b.Side, b.Shift, b.Sizes}
+			v := alignment{side: b.Side, shift: b.Shift, sizes: b.Sizes}
 			if err := send(c, v.reverse().packet(placementCommit)); err != nil {
 				return b, 0, layoutSupport{}, err
 			}
@@ -432,16 +434,25 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 		rec.Shift = 0
 	}
 	l.duplex = duplex{server: server, peer: other, seamless: support.seamless, screens: support.screens,
-		arrangement: arrangement{alignment: alignment{rec.Side, rec.Shift, rec.Sizes}, calibratable: support.calibratable},
+		arrangement: arrangement{alignment: alignment{side: rec.Side, shift: rec.Shift, sizes: rec.Sizes}, calibratable: support.calibratable},
 		emit:        stream.emit,
+		waitLayout:  support.origins && !server,
 		save: func(v alignment) error {
 			return changeBond(ctx, rec.Key, func(b *bond) {
 				b.Side, b.Shift = v.side, v.shift
+				if server && support.origins && l.arrangement.ready() {
+					a := l.arrangement
+					a.alignment = v
+					b.rememberLayout(a)
+				}
 				if support.calibratable {
 					b.Sizes = v.sizes
 				}
 			})
 		},
+	}
+	if server && support.origins {
+		l.restoreLayout = func(a arrangement) alignment { return a.restored(rec.Layouts) }
 	}
 	// Dispatch in order with the input stream. If the peer disappears
 	// before the desktop thread catches up, skip stale input entirely.

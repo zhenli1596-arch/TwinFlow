@@ -57,15 +57,17 @@ var active, armed bool
 // TwinFlow supplies a visible, non-activating remote control indicator.
 // The separate TwinHID prototype uses foreground Raw Input as before.
 type remoteRoute struct {
-	start   func(row int32, height int) bool
-	stop    func()
-	valid   func() bool
-	paint   func()
-	side    func() edgeSide
-	anchor  func() (int, int, bool)
-	blocked func() bool
-	cross   func(*bool, int, int, int, int, int, int) (int, bool)
-	send    func(frame)
+	start     func(row int32, height int) bool
+	stop      func()
+	valid     func() bool
+	paint     func()
+	panelKeys func() bool
+	rawKey    func(data []byte)
+	side      func() edgeSide
+	anchor    func() (int, int, bool)
+	blocked   func() bool
+	cross     func(*bool, int, int, int, int, int, int) (int, bool)
+	send      func(frame)
 }
 
 var route *remoteRoute
@@ -81,9 +83,12 @@ func register(remote bool) bool {
 		// without sending a break code.
 		d = [2]device{{1, 2, 0x2030, hwnd}, {1, 6, 0x2230, hwnd}}
 		if route != nil {
-			// Keep background mouse deltas. The keyboard entry is only for
-			// device-removal notifications on the inactive indicator.
+			// Only our own foreground settings panel uses raw keys. Never
+			// subscribe to background keyboard input via RIDEV_INPUTSINK.
 			d = [2]device{{1, 2, 0x2100, hwnd}, {1, 6, 0x2000, hwnd}}
+			if route.panelKeys() {
+				d[1].flags |= 0x230 // RIDEV_NOLEGACY | RIDEV_NOHOTKEYS
+			}
 		}
 	}
 	ok := win("RegisterRawInputDevices", uintptr(unsafe.Pointer(&d)), 2, unsafe.Sizeof(d[0])) != 0
@@ -225,7 +230,14 @@ func raw(handle uintptr) {
 	}
 	d := b[24:]
 	if le.Uint32(b[:]) == 1 {
-		if !active || route != nil {
+		if !active {
+			return
+		}
+		if route != nil {
+			// Require foreground physical input from a keyboard device.
+			if route.panelKeys() && le.Uint64(b[8:]) != 0 && b[16] == 0 {
+				route.rawKey(d)
+			}
 			return
 		}
 		scan, flags := le.Uint16(d), le.Uint16(d[2:])

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"image"
 	"net"
 	"strings"
 	"syscall"
@@ -53,7 +54,7 @@ func readText(h uintptr) string {
 }
 func init() {
 	route = &remoteRoute{start: startRoute, stop: stopRoute, valid: validRoute, paint: paintRoute,
-		anchor:  routeAnchor,
+		anchor: routeAnchor, panelKeys: panelKeys, rawKey: panelRawKey,
 		side:    func() edgeSide { return ui.Side },
 		blocked: func() bool { return connected == nil || connected.receiving || ui.drag != nil || ui.Calibrating },
 		cross: func(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
@@ -290,6 +291,9 @@ func updateSizePreview() {
 	sizes, valid := parseCalibration(readText(ui.sizeEdits[0]), readText(ui.sizeEdits[1]))
 	ui.InvalidSize = !valid
 	if valid {
+		if ui.Plan.sizes != sizes {
+			ui.Plan.pin = image.Point{}
+		}
 		ui.Plan.sizes = sizes
 	}
 	redraw()
@@ -600,7 +604,7 @@ func panelProc(h, id, w, l uintptr) uintptr {
 			return 0
 		}
 		if w == linkTimer {
-			if connected != nil && ui.Connected && win("IsWindowVisible", ui.window) != 0 {
+			if !active && connected != nil && ui.Connected && win("IsWindowVisible", ui.window) != 0 {
 				if label := linkSummary(); ui.Adapter != label {
 					ui.Adapter = label
 					redraw()
@@ -750,6 +754,12 @@ func runPanel(inst uintptr) error {
 	win("SetFocus", ui.window)
 	var msg message
 	for int32(win("GetMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0)) > 0 {
+		// Never let the settings dialog interpret a remote key as a local
+		// button shortcut or text edit (including pending WM_CHAR events).
+		if active && panelKeys() && msg.id >= 0x100 && msg.id <= 0x109 &&
+			(msg.wnd == ui.window || win("IsChild", ui.window, msg.wnd) != 0) {
+			continue
+		}
 		if ui.Calibrating && msg.id == 0x100 && (msg.wnd == ui.sizeEdits[0] || msg.wnd == ui.sizeEdits[1]) {
 			if msg.w == 13 {
 				editSize(saveSizeID)

@@ -47,7 +47,8 @@ type bond struct {
 	Name    string
 	Address string
 	Key     []byte
-	Clip    clipMode `json:",omitempty"`
+	Clip    clipMode        `json:",omitempty"`
+	Layouts []layoutProfile `json:",omitempty"`
 }
 
 func deviceName(s string) string {

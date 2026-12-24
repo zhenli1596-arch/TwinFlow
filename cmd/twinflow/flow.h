@@ -30,5 +30,5 @@ typedef struct {
     int count, joins;
     struct LayoutTile { double x,y,width,height; int peer,number; } tiles[64];
     struct LayoutLine { double fromX,fromY,toX,toY; } lines[256];
-    int canCalibrate, physical;
+    int canCalibrate, physical, overlap;
 } LayoutPreview;

@@ -45,6 +45,24 @@ func trayGesture(modern bool, w, l uintptr) trayAction {
 	return trayIgnore
 }
 
+// Decode the RAWKEYBOARD payload using the same mapping as the hook.
+// Raw break/E0 flags differ from KBDLLHOOKSTRUCT. Skip fake Shift events
+// around Print Screen and E1 sequences, and keep F12 on the sending PC.
+func (i *inputs) panelKey(data []byte, peer platform) (frame, bool) {
+	if len(data) < 16 {
+		return frame{}, false
+	}
+	scan, raw, vk := le.Uint16(data), le.Uint16(data[2:]), le.Uint16(data[6:])
+	if vk == 0xff || raw&4 != 0 || scan == 0xff {
+		return frame{}, false
+	}
+	flags := uint32((raw&1)<<7 | (raw&2)>>1)
+	if peer == macOS {
+		return i.macRoutedKey(uint32(vk), uint32(scan), flags)
+	}
+	return i.routedKey(uint32(vk), uint32(scan), flags)
+}
+
 // Prefer explicit side information. Some hooks mark right Shift as
 // extended, but set-1 has no E0 36 mapping for this physical key.
 func (i *inputs) macRoutedKey(vk, scan, flags uint32) (frame, bool) {
@@ -130,6 +148,9 @@ func trayTip(v panelState, remote bool) string {
 	case v.Connected && remote:
 		return "TwinFlow · 正在控制对方 · F12 返回"
 	case v.Connected:
+		if v.Plan.ready() && v.Plan.grouped() && len(v.Plan.desks().seams) == 0 {
+			return "TwinFlow · 穿屏暂停，请打开窗口调整屏幕排列"
+		}
 		if v.Receiving {
 			return "TwinFlow · 对方正在控制本机"
 		}

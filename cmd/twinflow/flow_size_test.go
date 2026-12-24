@@ -71,7 +71,7 @@ func TestCalibration(t *testing.T) {
 	if c, ok := parseCalibration("", "23,8"); !ok || c != (calibration{0, 238}) {
 		t.Fatal(c)
 	}
-	for _, v := range []alignment{{rightEdge, -425, calibration{270, 238}}, {bottomEdge, 339, calibration{0, 2000}}} {
+	for _, v := range []alignment{{side: rightEdge, shift: -425, sizes: calibration{270, 238}}, {side: bottomEdge, shift: 339, sizes: calibration{0, 2000}}} {
 		f := v.reverse().packet(placementCommit)
 		if got := readAlignment(f); got != v.reverse() || !got.valid(true) || got.valid(false) {
 			t.Fatal("wire", got)

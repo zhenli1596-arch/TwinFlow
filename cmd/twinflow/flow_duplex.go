@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"image"
 )
 
 const (
@@ -18,6 +19,7 @@ const (
 	screenCount
 	screenRect
 	enterAt
+	placementOrigin
 )
 
 type platform byte
@@ -71,12 +73,15 @@ type duplex struct {
 	screen             desktop
 	emit               func(frame)
 	save               func(alignment) error
+	restoreLayout      func(arrangement) alignment
+	waitLayout         bool
+	pendingOrigin      image.Point
 }
 
 func (d *duplex) local(p frame) {
 	switch p[0] {
 	case enter:
-		if d.receiving || d.sending || (d.seamless && !d.arrangement.ready()) {
+		if d.receiving || d.sending || d.blockedLayout() || (d.seamless && !d.arrangement.ready()) {
 			d.home(landing{ratio: 32768, inset: 4})
 			return
 		}
@@ -159,14 +164,19 @@ func (v alignment) packet(kind byte) frame {
 	return p
 }
 func readAlignment(p frame) alignment {
-	return alignment{edgeSide(p[1]), int(int32(le.Uint32(p[2:]))),
-		calibration{int(p[6]) | int(p[7]&15)<<8, int(p[7]>>4) | int(p[8])<<4}}
+	return alignment{side: edgeSide(p[1]), shift: int(int32(le.Uint32(p[2:]))),
+		sizes: calibration{int(p[6]) | int(p[7]&15)<<8, int(p[7]>>4) | int(p[8])<<4}}
 }
 func (v alignment) valid(allowSizes bool) bool {
 	return v.side.valid() && v.shift >= -65535 && v.shift <= 65535 && v.sizes.valid() &&
 		(allowSizes || v.sizes == (calibration{}))
 }
 func (d *duplex) change(v alignment) error {
+	if d.waitLayout || v == d.alignment {
+		return nil
+	}
+	// Only an explicit edit releases a saved position.
+	v.pin = image.Point{}
 	if !v.valid(d.calibratable) {
 		return errors.New("屏幕排列无效")
 	}
@@ -202,6 +212,9 @@ func (d *duplex) commit(v alignment) error {
 		d.screen.placed(v.side)
 	}
 	if d.server {
+		if v.pin != (image.Point{}) {
+			d.emit(originPacket(v.reverse().pin))
+		}
 		d.emit(v.reverse().packet(placementCommit))
 	}
 	return nil
@@ -239,6 +252,17 @@ func (d *duplex) incomingFrame(p frame) error {
 			}
 			d.path = traversal{}
 			d.there = m
+			if restore := d.restoreLayout; restore != nil && d.ready() {
+				d.restoreLayout = nil
+				v := restore(d.arrangement)
+				if v != d.alignment {
+					return d.commit(v)
+				}
+				if err := d.save(v); err != nil {
+					return err
+				}
+				d.emit(v.reverse().packet(placementCommit))
+			}
 			d.rebuildMap()
 			d.screen.placed(d.side)
 		} else {
@@ -249,9 +273,27 @@ func (d *duplex) incomingFrame(p frame) error {
 		if d.server {
 			return d.commit(readAlignment(p))
 		}
+	case placementOrigin:
+		if !d.waitLayout || !d.ready() || !d.grouped() || d.pendingOrigin != (image.Point{}) || !validOrigin(readOrigin(p)) {
+			return errDisplay
+		}
+		d.pendingOrigin = readOrigin(p)
+		return nil
 	case placementCommit:
 		if !d.server {
-			return d.commit(readAlignment(p))
+			v := readAlignment(p)
+			if d.waitLayout {
+				if !d.ready() {
+					return errDisplay
+				}
+				v.pin = d.pendingOrigin
+				d.pendingOrigin = image.Point{}
+				d.waitLayout = false
+				if v == d.alignment {
+					d.screen.placed(v.side)
+				}
+			}
+			return d.commit(v)
 		}
 	case enter, enterAt:
 		if (p[0] == enterAt) != (d.mapSet != nil) {
@@ -263,7 +305,7 @@ func (d *duplex) incomingFrame(p frame) error {
 		}
 		// In a simultaneous crossing only the original listener continues.
 		// An old rejection cannot cancel a newer handoff.
-		if (p[0] == enter && edgeSide(p[3]) != d.side.opposite()) || (d.sending && d.server) || (d.seamless && !d.arrangement.ready()) {
+		if d.blockedLayout() || (p[0] == enter && edgeSide(p[3]) != d.side.opposite()) || (d.sending && d.server) || (d.seamless && !d.arrangement.ready()) {
 			d.emit(returnPacket(32768, id))
 			return nil
 		}
