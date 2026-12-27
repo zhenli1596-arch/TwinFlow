@@ -1,5 +1,5 @@
-// AppKit thread only. Register for pointer motion on a trusted connection.
-// The separate key and button tap exists only while sending to the peer.
+// AppKit thread only. Observe motion and button downs on a trusted connection.
+// The separate forwarding tap exists only while sending to the peer.
 #import <Carbon/Carbon.h>
 
 static CFMachPortRef boundaryTap,sendTap;
@@ -7,16 +7,23 @@ static BOOL cursorHidden,cursorDetached,sendSwap;
 static CGPoint cursorAnchor;
 static NSTimer *sendClock;
 static void sendingTick(double time);
+static int pauseModeForMenu(void){
+    if(!preview)return macPauseMode();
+    NSArray *args=NSProcessInfo.processInfo.arguments;
+    return [args containsObject:@"--paused-view"]?1:[args containsObject:@"--peer-paused-view"]?2:0;
+}
 static void showDirection(void){
     if(!linked)return;
     NSString *direction=@[@"左侧",@"右侧",@"上方",@"下方"][side-1];
     NSString *summary=sending?@"正在控制对方   ·   F12 返回本机":
-        remote?@"对方正在控制本机":[NSString stringWithFormat:@"从%@相接的边缘移出，键鼠会一起切换。",direction];
+        remote?@"对方正在控制本机，移动本机鼠标或点按即可接管。":[NSString stringWithFormat:@"从%@相接的边缘移出，键鼠会一起切换。",direction];
     int issue=layoutIssue();
     if(issue)summary=issue==1?@"屏幕重叠，已暂停穿屏。请点「排列屏幕」调整。":@"屏幕未接壤，已暂停穿屏。请调整排列。";
+    int paused=pauseModeForMenu();
+    if(paused)summary=paused==1?@"本机已暂停穿屏，可在菜单栏恢复。剪贴板不受影响。":@"对方已暂停穿屏，请在对方电脑恢复。剪贴板不受影响。";
     info.stringValue=summary;
     refreshConnection();
-    statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":issue?@" 穿屏暂停":@"";
+    statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":(issue||paused)?@" 穿屏暂停":@"";
     statusItem.button.toolTip=summary;
     networkCheck.enabled=layoutChoice.enabled=!sending&&!remote;
     arrangeButton.enabled=layoutChoice.enabled&&(preview||canArrange());
@@ -170,11 +177,23 @@ static BOOL takeControl(int ratio,CGPoint anchor){
     dispatch_async(dispatch_get_main_queue(),^{showDirection();});
     return YES;
 }
+static void observeLocalPointer(CGEventType t,CGEventRef e){
+    BOOL down=t==kCGEventLeftMouseDown||t==kCGEventRightMouseDown||t==kCGEventOtherMouseDown;
+    int dx=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX);
+    int dy=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY);
+    // If a remote drag is released during this callback, its mouse-up
+    // belongs at the physical pointer, not the last remote position.
+    CGPoint previous=pos;
+    pos=CGEventGetLocation(e);
+    macLocalPointer(dx,dy,down);
+    if(remote)pos=previous;
+}
 static CGEventRef onMotion(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void *ctx){
     if(t==kCGEventTapDisabledByTimeout||t==kCGEventTapDisabledByUserInput){
         yieldControl();if(boundaryTap)CGEventTapEnable(boundaryTap,true);return e;
     }
-    if(!linked||remote||ownEvent(e))return e;
+    if(!linked||(!remote&&t!=kCGEventMouseMoved)||ownEvent(e))return e;
+    if(remote){observeLocalPointer(t,e);return e;}
     if(sending)return sendMotion(e);
     int dx=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX);
     int dy=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY);
@@ -194,7 +213,10 @@ static CGEventRef onMotion(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void
 }
 int connectScreen(int id,int peer,const char *name,const char *adapter){
     if(!sharing||session!=id)return 0;
-    if(!installTap(&boundaryTap,CGEventMaskBit(kCGEventMouseMoved),onMotion)){
+    CGEventMask mask=CGEventMaskBit(kCGEventMouseMoved)|
+        CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventRightMouseDown)|CGEventMaskBit(kCGEventOtherMouseDown)|
+        CGEventMaskBit(kCGEventLeftMouseDragged)|CGEventMaskBit(kCGEventRightMouseDragged)|CGEventMaskBit(kCGEventOtherMouseDragged);
+    if(!installTap(&boundaryTap,mask,onMotion)){
         info.stringValue=@"无法监听屏幕边缘，请为 TwinFlow 允许辅助功能和输入监控。";
         return 0;
     }

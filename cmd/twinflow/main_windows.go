@@ -65,7 +65,7 @@ type remoteRoute struct {
 	rawKey    func(data []byte)
 	side      func() edgeSide
 	anchor    func() (int, int, bool)
-	blocked   func() bool
+	blocked   func(dx, dy int, flags uint16, extra uint32) bool
 	cross     func(*bool, int, int, int, int, int, int) (int, bool)
 	send      func(frame)
 }
@@ -76,7 +76,7 @@ var state inputs
 var out = make(chan frame, 512)
 
 func register(remote bool) bool {
-	// Local mode only subscribes to mouse movement.
+	// Local mode only subscribes to mouse reports.
 	d := [2]device{{1, 2, 0x100, hwnd}, {1, 6, 1, 0}}
 	if remote {
 		// RIDEV_DEVNOTIFY lets us end a held key when its device disappears
@@ -254,7 +254,7 @@ func raw(handle uintptr) {
 	}
 	x, y := int(int32(le.Uint32(d[12:]))), int(int32(le.Uint32(d[16:])))
 	if !active {
-		if route != nil && route.blocked() {
+		if route != nil && route.blocked(x, y, le.Uint16(d[4:]), le.Uint32(d[20:])) {
 			return
 		}
 		var pt point

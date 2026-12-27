@@ -12,6 +12,22 @@ func (s handoffState) allowed() bool {
 	return s.paired && s.connected && !s.paused && !s.unavailable && !s.menu
 }
 
+// MOUSEINPUT.dwExtraInfo / RAWMOUSE.ulExtraInformation. Keep the marker
+// within 32 bits. Absolute moves have already been filtered in raw().
+const pcPointerTag = 0x54464c57
+
+func blockLocalCrossing(dx, dy int, flags uint16, extra uint32) bool {
+	if connected == nil || extra == pcPointerTag || connected.control.paused() {
+		return true
+	}
+	if connected.receiving {
+		// Five physical button-down flags. Wheel and button-up don't claim.
+		localPointer(dx, dy, flags&0x0155 != 0)
+		return true // the same report must never start a reverse crossing
+	}
+	return false
+}
+
 type trayAction int
 
 const (
@@ -148,6 +164,12 @@ func trayTip(v panelState, remote bool) string {
 	case v.Connected && remote:
 		return "TwinFlow · 正在控制对方 · F12 返回"
 	case v.Connected:
+		if v.Crossing == pausedHere {
+			return "TwinFlow · 本机已暂停穿屏 · 右键恢复"
+		}
+		if v.Crossing == pausedThere {
+			return "TwinFlow · 对方已暂停穿屏"
+		}
 		if v.Plan.ready() && v.Plan.grouped() && len(v.Plan.desks().seams) == 0 {
 			return "TwinFlow · 穿屏暂停，请打开窗口调整屏幕排列"
 		}

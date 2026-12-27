@@ -20,7 +20,7 @@ var (
 )
 
 func canHandOff() bool {
-	return handoffState{ui.Trusted, ui.Connected && connected != nil && !connected.receiving, ui.Paused, ui.locked || ui.sleeping, ui.menuOpen}.allowed()
+	return handoffState{ui.Trusted, ui.Connected && connected != nil && !connected.receiving, ui.Paused || ui.Crossing != crossingEnabled, ui.locked || ui.sleeping, ui.menuOpen}.allowed()
 }
 func validRoute() bool {
 	if releasing || !canHandOff() || localOwner == 0 {

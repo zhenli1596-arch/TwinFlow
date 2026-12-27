@@ -13,9 +13,10 @@ import (
 )
 
 type localOptions struct {
-	Interface string
-	Folders   bool
-	MiB       int
+	Interface      string
+	Folders        bool
+	MiB            int
+	CrossingPaused bool
 }
 
 var optionLock sync.Mutex

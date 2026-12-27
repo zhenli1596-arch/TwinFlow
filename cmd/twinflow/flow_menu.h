@@ -22,6 +22,11 @@
     [self updateLinkLabel];
     [menu addItem:NSMenuItem.separatorItem];
     add(menu,sharing?@"停止共享":@"开始共享",@selector(start:)).enabled=approve.hidden&&!locked&&!asleep;
+    int mode=pauseModeForMenu();
+    NSMenuItem *pause=add(menu,mode==1?@"恢复穿屏":mode==2?@"对方已暂停穿屏":@"暂停穿屏",@selector(pauseCrossing:));
+    pause.tag=mode==0;
+    pause.enabled=mode!=2;
+    pause.toolTip=mode==2?@"请在对方电脑恢复穿屏。":@"两台电脑各用自己的键鼠，保持连接和剪贴板设置。";
     NSString *title=!cancelClip.hidden?@"取消剪贴板请求":clip.state?@"双向剪贴板":@"开启双向剪贴板…";
     NSMenuItem *board=add(menu,title,@selector(quickClipboard:));
     board.enabled=linked&&clip.enabled;board.state=clip.state;
@@ -54,6 +59,11 @@
     add(menu,@"检查更新…",@selector(checkForUpdate:));
     [menu addItem:NSMenuItem.separatorItem];
     NSMenuItem *quit=add(menu,@"退出 TwinFlow",@selector(terminate:));quit.target=NSApp;quit.keyEquivalent=@"q";
+}
+- (void)pauseCrossing:(NSMenuItem*)sender {
+    if(!preview&&!macSetPause((int)sender.tag)){
+        info.stringValue=@"无法更改穿屏设置。";NSBeep();
+    }
 }
 - (void)quickClipboard:(id)sender {
     if(!linked||!clip.enabled)return;

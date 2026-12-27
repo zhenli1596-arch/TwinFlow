@@ -261,11 +261,17 @@ func (q quartz) home(l landing) {
 	_ = q.post(5, l.packed())
 }
 func (q quartz) placed(side edgeSide) { _ = q.post(6, uint64(side)) }
+func (q quartz) pauseChanged()        { _ = q.post(11, 0) }
 func (q quartz) scrollPixels(v, h int16) error {
 	return q.post(7, uint64(uint16(v))|uint64(uint16(h))<<16)
 }
 
 var macState inputs
+
+//export macLocalPointer
+func macLocalPointer(dx, dy, down C.int) {
+	localPointer(int(dx), int(dy), down != 0)
+}
 
 // macMotion sees physical motion on the home display before control moves.
 //
@@ -574,6 +580,17 @@ func clipNotified() bool { return false }
 
 //export connectionLabel
 func connectionLabel() *C.char { return C.CString(linkSummary()) }
+
+//export macPauseMode
+func macPauseMode() C.int { return C.int(crossingMode()) }
+
+//export macSetPause
+func macSetPause(paused C.int) C.int {
+	if setCrossingPaused(paused != 0) != nil {
+		return 0
+	}
+	return 1
+}
 
 //export menuOptions
 func menuOptions() *C.char {

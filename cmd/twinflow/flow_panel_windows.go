@@ -55,8 +55,10 @@ func readText(h uintptr) string {
 func init() {
 	route = &remoteRoute{start: startRoute, stop: stopRoute, valid: validRoute, paint: paintRoute,
 		anchor: routeAnchor, panelKeys: panelKeys, rawKey: panelRawKey,
-		side:    func() edgeSide { return ui.Side },
-		blocked: func() bool { return connected == nil || connected.receiving || ui.drag != nil || ui.Calibrating },
+		side: func() edgeSide { return ui.Side },
+		blocked: func(dx, dy int, flags uint16, extra uint32) bool {
+			return blockLocalCrossing(dx, dy, flags, extra) || ui.menuOpen || ui.drag != nil || ui.Calibrating
+		},
 		cross: func(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
 			return connected.crossing(armed, x, y, dx, dy, w, h)
 		},
@@ -250,6 +252,7 @@ func watchWindows(addr string) {
 			ui.Adapter = ""
 			win("KillTimer", ui.window, linkTimer)
 			ui.Receiving = false
+			ui.Crossing = crossingEnabled
 			ui.Clip = clipUnavailable
 			ui.Status = "已恢复本机控制，等待对方重新连接。"
 			redraw()

@@ -38,6 +38,7 @@ func pcPointer(flags uint32, x, y, data int) bool {
 	le.PutUint32(in.payload[4:], uint32(y))
 	le.PutUint32(in.payload[8:], uint32(data))
 	le.PutUint32(in.payload[12:], flags)
+	le.PutUint64(in.payload[24:], pcPointerTag)
 	return in.send()
 }
 
@@ -54,6 +55,7 @@ func (s *winScreen) placed(side edgeSide) {
 	ui.Side = side
 	if connected != nil {
 		ui.Plan = connected.arrangement
+		ui.Crossing = connected.control.mode()
 	}
 	ui.rec.Side = side
 	ui.Status = "向" + side.label() + "移出相邻边缘可控制对方，移回或按 F12 返回。"
@@ -71,6 +73,11 @@ func (s *winScreen) placed(side edgeSide) {
 	}
 	redraw()
 }
+func (s *winScreen) pauseChanged() {
+	armed = false
+	ui.Crossing = connected.control.mode()
+	queuePanelRefresh()
+}
 func (s *winScreen) home(l landing) {
 	if l.absolute != nil {
 		restorePoint(connected.here.native(l.absolute.pixels()))
@@ -85,7 +92,10 @@ func (s *winScreen) display() display {
 }
 func (s *winScreen) moveTo(x, y int) error { return s.mouse.move(x, y) }
 func (s *winScreen) enter(l landing) error {
-	if ui.locked || ui.sleeping || ui.menuOpen || active || !ui.Connected {
+	if ui.menuOpen {
+		return errDesktopBusy
+	}
+	if ui.locked || ui.sleeping || active || !ui.Connected {
 		return errors.New("当前无法接管")
 	}
 	w, h := monitorSize()
@@ -107,7 +117,7 @@ func (s *winScreen) enter(l landing) error {
 	win("SystemParametersInfoW", 0xa, 0, uintptr(unsafe.Pointer(&speed)), 0)
 	s.kb = pcKeyboard{key: pcPress, delay: time.Duration(250*(min(delay, 3)+1)) * time.Millisecond,
 		step: time.Duration(float64(time.Second) / (2.5 + 27.5*float64(min(speed, 31))/31))}
-	ui.Status = "对方正在控制这台电脑。可从托盘断开连接。"
+	ui.Status = "对方正在控制这台电脑。移动本机鼠标或点击即可接管。"
 	x, y := ui.Side.point(edgeRow(l.ratio, ui.Side.span(w, h)), l.inset, w, h)
 	if l.absolute != nil {
 		x, y = l.absolute.pixels()

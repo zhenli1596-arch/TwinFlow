@@ -60,6 +60,7 @@ func colors(dark bool) appearance {
 }
 
 type panelState struct {
+	Crossing                                                             pauseMode
 	Adapter                                                              string
 	PhysicalOnly                                                         bool
 	Plan                                                                 arrangement
@@ -274,6 +275,9 @@ func layout(v panelState, dpi int) *scene {
 		if plan.grouped() {
 			tip = "按系统排列整组拖动，绿线处穿屏"
 		}
+		if v.Connected && v.Crossing != crossingEnabled {
+			tip = "暂停期间仍可调整排列"
+		}
 		c.text(303, 189, 268, 21, tip, 12, 400, p.sub, false)
 	}
 	subhead := "附近的电脑"
@@ -348,6 +352,11 @@ func layout(v panelState, dpi int) *scene {
 		c.action(primaryID, 441, 308, 114, 36, primary, !v.Blocked && (v.Manual || v.Waiting || v.Connected || v.IP != ""))
 	}
 	hint := v.Status
+	if v.Connected && v.Crossing == pausedHere {
+		hint = "本机已暂停穿屏，右键托盘图标可恢复。剪贴板不受影响。"
+	} else if v.Connected && v.Crossing == pausedThere {
+		hint = "对方已暂停穿屏，请在对方电脑恢复。剪贴板不受影响。"
+	}
 	if hint == "" {
 		hint = "首次连接需在两端确认，之后打开应用即可自动重连。"
 	}

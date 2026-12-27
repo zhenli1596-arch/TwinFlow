@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"time"
 )
 
 const (
@@ -20,6 +21,7 @@ const (
 	screenRect
 	enterAt
 	placementOrigin
+	crossingPause
 )
 
 type platform byte
@@ -54,6 +56,7 @@ type desktop interface {
 	scrollPixels(int16, int16) error
 	home(landing)
 	placed(edgeSide)
+	pauseChanged()
 }
 
 // All state transitions, native events and input injection run on the UI
@@ -68,6 +71,7 @@ type duplex struct {
 	pending            screenDecoder
 	mapSet             *deskMap
 	path               traversal
+	control            controlState
 	sending, receiving bool
 	serial, incoming   uint32
 	screen             desktop
@@ -81,10 +85,11 @@ type duplex struct {
 func (d *duplex) local(p frame) {
 	switch p[0] {
 	case enter:
-		if d.receiving || d.sending || d.blockedLayout() || (d.seamless && !d.arrangement.ready()) {
+		if d.receiving || d.sending || d.control.paused() || !d.control.guard.until.IsZero() || d.blockedLayout() || (d.seamless && !d.arrangement.ready()) {
 			d.home(landing{ratio: 32768, inset: 4})
 			return
 		}
+		d.control.departure = d.departurePoint(int(le.Uint16(p[1:])))
 		extra := false
 		if d.seamless {
 			l := d.path.entry
@@ -140,6 +145,7 @@ func (d *duplex) stop() error {
 	}
 	if d.receiving {
 		d.receiving = false
+		d.control.intent = pointerIntent{}
 		d.path = traversal{}
 		return d.screen.reset()
 	}
@@ -223,6 +229,11 @@ func (d *duplex) incomingFrame(p frame) error {
 	switch p[0] {
 	case ping:
 		return nil
+	case crossingPause:
+		if !d.control.syncPause || p[1] > 1 {
+			return errors.New("无效的穿屏暂停消息")
+		}
+		return d.setPause(false, p[1] != 0)
 	case screenCount, screenRect:
 		if !d.screens || d.gotPanel || d.there.valid() {
 			return errDisplay
@@ -303,6 +314,10 @@ func (d *duplex) incomingFrame(p frame) error {
 		if p[0] == enterAt {
 			id = le.Uint32(p[5:])
 		}
+		if d.control.paused() || time.Now().Before(d.control.guard.until) {
+			d.emit(reclaimPacket(id))
+			return nil
+		}
 		// In a simultaneous crossing only the original listener continues.
 		// An old rejection cannot cancel a newer handoff.
 		if d.blockedLayout() || (p[0] == enter && edgeSide(p[3]) != d.side.opposite()) || (d.sending && d.server) || (d.seamless && !d.arrangement.ready()) {
@@ -317,6 +332,8 @@ func (d *duplex) incomingFrame(p frame) error {
 			d.emit(frame{leave})
 		}
 		d.receiving = true
+		d.control.intent = pointerIntent{}
+		d.control.guard = reentryGuard{}
 		d.incoming = id
 		entry := landing{ratio: int(le.Uint16(p[1:])), inset: 3}
 		if d.seamless {
@@ -330,13 +347,23 @@ func (d *duplex) incomingFrame(p frame) error {
 			entry = atPixel(x, y)
 		}
 		if err := d.screen.enter(entry); err != nil {
+			if errors.Is(err, errDesktopBusy) {
+				d.receiving = false
+				d.emit(reclaimPacket(id))
+				return nil
+			}
 			_ = d.giveBack(32768)
 			return err
 		}
 		return nil
 	case returned:
 		if d.sending && le.Uint32(p[4:]) == d.serial {
-			d.home(landing{ratio: int(le.Uint16(p[1:])), inset: 4})
+			if p[3] == localReclaim {
+				d.control.guard.arm(time.Now())
+				d.home(d.control.departure)
+			} else {
+				d.home(landing{ratio: int(le.Uint16(p[1:])), inset: 4})
+			}
 		}
 		return nil
 	case leave:

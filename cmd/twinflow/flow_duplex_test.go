@@ -24,6 +24,7 @@ func (s *testScreen) moveTo(x, y int) error         { s.x, s.py = x, y; return n
 func (s *testScreen) display() display              { return s.monitor }
 func (s *testScreen) reset() error                  { s.up++; return nil }
 func (s *testScreen) placed(side edgeSide)          { s.side = side }
+func (s *testScreen) pauseChanged()                 {}
 func (s *testScreen) scrollPixels(v, h int16) error { return nil }
 
 func TestDuplex(t *testing.T) {
@@ -48,6 +49,9 @@ func TestDuplex(t *testing.T) {
 			}
 			b, p, enabled, err := negotiatePeer(ctx, connectionResult{c: c.(*tls.Conn), hello: hello, rec: bond{Role: dialRole}}, false, peer, 0, nil)
 			a := <-resultCh
+			if !enabled.pause || !a.enabled.pause {
+				t.Fatal("pause negotiation")
+			}
 			if !enabled.origins || !a.enabled.origins || !enabled.screens || !a.enabled.screens || !a.enabled.seamless || !enabled.seamless || !enabled.calibratable || !a.enabled.calibratable || b.Shift != -183 || b.Sizes != (calibration{238, 270}) || a.err != nil || err != nil || a.p != peer || p != local || a.b.Side.opposite() != b.Side {
 				t.Fatal(a.err, err, a.p, p)
 			}
@@ -167,7 +171,7 @@ func TestOlderPeer(t *testing.T) {
 		done <- send(c, old)
 	}()
 	b, _, enabled, err := negotiatePeer(context.Background(), connectionResult{c: s.(*tls.Conn), rec: bond{Role: listenRole, Side: rightEdge}}, true, macOS, 0, nil)
-	if err != nil || <-done != nil || enabled.seamless || enabled.calibratable || b.Side != rightEdge {
+	if err != nil || <-done != nil || enabled.seamless || enabled.calibratable || enabled.pause || b.Side != rightEdge {
 		t.Fatal("0.7.0 compatibility", err, enabled)
 	}
 }

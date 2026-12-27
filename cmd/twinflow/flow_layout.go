@@ -7,6 +7,7 @@ import (
 	"image"
 	"math"
 	"slices"
+	"time"
 )
 
 var errDisplay = errors.New("显示器排列已更改，正在重连")
@@ -255,7 +256,11 @@ func (d *duplex) refreshDisplay() error {
 }
 
 func (d *duplex) crossing(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
-	if d.sending || d.receiving || d.blockedLayout() {
+	if d.sending || d.receiving || d.control.paused() || d.blockedLayout() {
+		return 0, false
+	}
+	if g := &d.control.guard; !g.until.IsZero() && g.blocked(time.Now(), d.here, x, y) {
+		*armed = false
 		return 0, false
 	}
 	if !d.seamless {

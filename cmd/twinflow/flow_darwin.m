@@ -612,6 +612,7 @@ int deliver(int id,int op,uint64_t data){
     }
     case 6:closeLayoutSheet(NO);side=(int)data;armed=0;[layoutChoice selectItemAtIndex:side-1];showDirection();break;
     case 7:scroll(1,(int16_t)data,(int16_t)(data>>16));break;
+    case 11:armed=0;showDirection();break;
     }
     return 0;
 }
@@ -627,8 +628,7 @@ static CGEventRef intercept(CGEventTapProxy proxy,CGEventType t,CGEventRef e,voi
         if(local&&tap)CGEventTapEnable(tap,true);
         return e;
     }
-    if(!local||sending||CGEventGetIntegerValueField(e,kCGEventSourceUserData)==tag||
-       CGEventGetIntegerValueField(e,kCGEventSourceUnixProcessID)>0)return e;
+    if(!local||sending||ownEvent(e))return e;
     if(t==kCGEventScrollWheel){
         if(!discreteWheel(e))return e;
         int v=CGEventGetIntegerValueField(e,kCGScrollWheelEventDeltaAxis1);
@@ -642,6 +642,9 @@ static CGEventRef intercept(CGEventTapProxy proxy,CGEventType t,CGEventRef e,voi
         return NULL;
     }
     if(t==kCGEventOtherMouseDown||t==kCGEventOtherMouseUp){
+        // The local enhancement tap can precede the boundary tap and
+        // consume a mapped side button. Reclaim before applying its action.
+        if(remote&&t==kCGEventOtherMouseDown)observeLocalPointer(t,e);
         int b=CGEventGetIntegerValueField(e,kCGMouseEventButtonNumber);
         return mapped(0,b,t==kCGEventOtherMouseDown,false)?NULL:e;
     }
@@ -1260,6 +1263,9 @@ static NSString *flowOptionKey(int i){
     if([args containsObject:@"--menu-test"]){
         NSMenu *test=[NSMenu new];
         [self menuNeedsUpdate:test];
+        int mode=pauseModeForMenu();
+        NSMenuItem *pause=[test itemWithTitle:mode==1?@"恢复穿屏":mode==2?@"对方已暂停穿屏":@"暂停穿屏"];
+        if(!pause||pause.enabled!=(mode!=2))exit(3);
         if([test itemWithTitle:@"连接网卡"].submenu.numberOfItems<1 ||
            [test itemWithTitle:@"剪贴板传输"].submenu.numberOfItems<5 ||
            [test itemWithTitle:@"本地增强"]==nil ||

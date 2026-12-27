@@ -272,11 +272,12 @@ const screensFeature = 4
 // 0.11 peers support RTT heartbeats and the extended file batch format.
 const streamFeature = 8
 const originFeature = 16
+const pauseFeature = 32
 
-type layoutSupport struct{ seamless, calibratable, screens, extended, origins bool }
+type layoutSupport struct{ seamless, calibratable, screens, extended, origins, pause bool }
 
 func greet(os platform, b bond, port int) frame {
-	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature | screensFeature | streamFeature | originFeature}
+	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature | screensFeature | streamFeature | originFeature | pauseFeature}
 	if port >= 1024 {
 		le.PutUint16(f[1:], uint16(port))
 		f[3] = clipProtocol
@@ -354,6 +355,7 @@ func negotiatePeer(ctx context.Context, r connectionResult, server bool, os plat
 	support.extended = other[8]&streamFeature != 0
 	support.screens = support.calibratable && other[8]&screensFeature != 0
 	support.origins = support.screens && other[8]&originFeature != 0
+	support.pause = other[8]&pauseFeature != 0
 	if !support.calibratable || !b.Sizes.valid() {
 		b.Sizes = calibration{}
 	}
@@ -460,6 +462,7 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 		if ctx.Err() != nil {
 			return
 		}
+		l.control = controlState{syncPause: support.pause, local: options().CrossingPaused}
 		connected = l
 		l.screen = a.online(rec, &l.duplex)
 		if l.screen == nil {
@@ -471,6 +474,9 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 			}
 			a.status(rec, msg, true)
 			return
+		}
+		if l.control.local {
+			l.announcePause()
 		}
 		if l.refreshDisplay() != nil {
 			cancel()

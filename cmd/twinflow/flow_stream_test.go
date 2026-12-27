@@ -79,7 +79,7 @@ func TestPhysicalChoice(t *testing.T) {
 	if options().MiB != 16 || options().Folders {
 		t.Fatal("unsafe defaults")
 	}
-	opt := localOptions{"eth", true, 64}
+	opt := localOptions{Interface: "eth", Folders: true, MiB: 64, CrossingPaused: true}
 	if saveOptions(opt) != nil || options() != opt {
 		t.Fatal("options lost")
 	}

@@ -14,6 +14,7 @@ const (
 	trayUpdate    = 5
 	trayClip      = 6
 	trayFolders   = 7
+	trayCrossing  = 8
 	trayAdapter   = 100
 	trayOpen      = 1
 	trayPause     = 2
@@ -135,6 +136,15 @@ func trayMenu() {
 		win("AppendMenuW", menu, 0x800, 0, 0)
 	}
 	add(trayOpen, "打开 TwinFlow")
+	mode := crossingMode()
+	switch mode {
+	case pausedHere:
+		add(trayCrossing, "恢复穿屏")
+	case pausedThere:
+		win("AppendMenuW", menu, 1, 0, uintptr(unsafe.Pointer(wide("对方已暂停穿屏"))))
+	default:
+		add(trayCrossing, "暂停穿屏")
+	}
 	if ui.Connected && ui.Clip.clickable() {
 		title := "开启双向剪贴板…"
 		if ui.Clip.checked() {
@@ -215,6 +225,10 @@ func trayMenu() {
 		return
 	}
 	switch id {
+	case trayCrossing:
+		if setCrossingPaused(mode == crossingEnabled) != nil {
+			win("MessageBoxW", ui.window, uintptr(unsafe.Pointer(wide("无法更改穿屏设置。"))), uintptr(unsafe.Pointer(wide("TwinFlow"))), 0x10)
+		}
 	case trayClip:
 		if ui.Clip.checked() || ui.Clip == clipWaiting || confirm("开启双向剪贴板后，新复制的文字、截图和文件可能包含密码和私人资料。继续吗？") {
 			invoke(clipID)
