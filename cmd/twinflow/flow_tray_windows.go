@@ -15,6 +15,7 @@ const (
 	trayClip      = 6
 	trayFolders   = 7
 	trayCrossing  = 8
+	trayWake      = 9
 	trayAdapter   = 100
 	trayOpen      = 1
 	trayPause     = 2
@@ -91,6 +92,7 @@ func initTray(icon uintptr) {
 	}
 	syncTray()
 	sessions.NewProc("WTSRegisterSessionNotification").Call(ui.window, 0)
+	ui.displayWatch = win("RegisterPowerSettingNotification", ui.window, uintptr(unsafe.Pointer(&sessionDisplay)), 0)
 }
 func showPanel() {
 	returnLocal()
@@ -107,6 +109,10 @@ func removeTray() {
 		tray.added = false
 	}
 	sessions.NewProc("WTSUnRegisterSessionNotification").Call(ui.window)
+	if ui.displayWatch != 0 {
+		win("UnregisterPowerSettingNotification", ui.displayWatch)
+		ui.displayWatch = 0
+	}
 }
 func exitFlow() {
 	if tray.closing {
@@ -173,6 +179,9 @@ func trayMenu() {
 		}
 		win("AppendMenuW", parent, flag, id, uintptr(unsafe.Pointer(wide(title))))
 	}
+	if ui.Trusted && !ui.Blocked && ui.Pin == "" {
+		choice(menu, trayWake, "允许对方唤醒本机", ui.AllowWake)
+	}
 	if sub := submenu("剪贴板传输"); sub != 0 {
 		choice(sub, trayFolders, "允许发送文件夹", opt.Folders)
 		win("AppendMenuW", sub, 0x800, 0, 0)
@@ -225,6 +234,8 @@ func trayMenu() {
 		return
 	}
 	switch id {
+	case trayWake:
+		invoke(wakeID)
 	case trayCrossing:
 		if setCrossingPaused(mode == crossingEnabled) != nil {
 			win("MessageBoxW", ui.window, uintptr(unsafe.Pointer(wide("无法更改穿屏设置。"))), uintptr(unsafe.Pointer(wide("TwinFlow"))), 0x10)

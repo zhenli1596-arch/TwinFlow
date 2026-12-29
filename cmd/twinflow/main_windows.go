@@ -165,15 +165,18 @@ func restorePoint(x, row int) {
 		win("PostMessageW", hwnd, wmLost, 0, generation)
 	}
 }
-func take(row int32) {
-	if !monitoring || active {
-		return
-	}
+func inputReleased() bool {
 	// Avoid carrying held local keys/buttons over the boundary.
 	for k := 1; k < 256; k++ {
 		if win("GetAsyncKeyState", uintptr(k))&0x8000 != 0 {
-			return
+			return false
 		}
+	}
+	return true
+}
+func take(row int32) {
+	if !monitoring || active || !inputReleased() {
+		return
 	}
 	w, screenH := monitorSize()
 	side := neighbour()

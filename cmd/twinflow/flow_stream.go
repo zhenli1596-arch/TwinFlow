@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -63,9 +64,40 @@ type inputStream struct {
 	start     time.Time
 	lastProbe atomic.Int64
 	rtt       atomic.Int64
+	quiet     <-chan struct{}
+	receipt   atomic.Bool
+}
+
+func (s *inputStream) quieted() bool {
+	select {
+	case <-s.quiet:
+		return true
+	default:
+		return false
+	}
+}
+
+func standbyFrame(p frame) bool {
+	return p == (frame{wakeStandby}) || p == (frame{wakeRequest}) || p == (frame{wakeReceipt})
+}
+
+// The transition is one-way. quiesce also clears a deadline on a read
+// already in progress. Recheck after setting it to cover a concurrent lock.
+func (s *inputStream) readControl(c net.Conn) (p frame, err error) {
+	if !s.quieted() {
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	}
+	if s.quieted() {
+		c.SetReadDeadline(time.Time{})
+	}
+	_, err = io.ReadFull(c, p[:])
+	return
 }
 
 func (s *inputStream) emit(p frame) {
+	if s.quieted() && !standbyFrame(p) {
+		return
+	}
 	notify, ok := s.out.push(p)
 	if !ok {
 		s.cancel()
@@ -109,11 +141,18 @@ func (s *inputStream) transmit(ctx context.Context, c net.Conn, extended bool) {
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
+	quiet := s.quiet
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
 			return
+		case <-quiet:
+			tick.Stop()
+			quiet = nil
 		case <-tick.C:
+			if s.quieted() {
+				continue
+			}
 			p := frame{ping}
 			if extended {
 				p = s.probe()
@@ -126,6 +165,18 @@ func (s *inputStream) transmit(ctx context.Context, c net.Conn, extended bool) {
 				p, ok, more := s.out.pop()
 				if !ok {
 					break
+				}
+				if s.quieted() && !standbyFrame(p) {
+					continue
+				}
+				if p == (frame{wakeRequest}) {
+					// No keepalives. Only check for a dead path on an explicit push.
+					s.receipt.Store(true)
+					time.AfterFunc(4*time.Second, func() {
+						if s.receipt.Swap(false) {
+							s.cancel()
+						}
+					})
 				}
 				if ctx.Err() != nil || send(c, p) != nil {
 					return
@@ -152,6 +203,9 @@ func linkSummary() string {
 		return "未连接"
 	}
 	label := connected.adapter
+	if connected.wake.peerLocked {
+		return label + " · 对方已锁屏"
+	}
 	if s := connected.stream; s != nil {
 		if ms := s.rtt.Load(); ms > 0 {
 			label += fmt.Sprintf(" · 往返 %d ms", ms)

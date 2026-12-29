@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CFLAGS: -fblocks -fobjc-arc
-#cgo LDFLAGS: -framework Cocoa -framework ApplicationServices -framework Carbon
+#cgo LDFLAGS: -framework Cocoa -framework ApplicationServices -framework Carbon -framework IOKit
 #include <stdlib.h>
 #include "flow.h"
 */
@@ -49,6 +49,41 @@ func main() {
 //
 //export stopShare
 func stopShare() { stopNetwork() }
+
+//export macParkWake
+func macParkWake() C.int {
+	if parkForWake() {
+		return 1
+	}
+	return 0
+}
+
+//export macStopParked
+func macStopParked() { stopParkedWake() }
+
+//export macPeerLocked
+func macPeerLocked() C.int {
+	if connected != nil && connected.wake.peerLocked {
+		return 1
+	}
+	return 0
+}
+
+//export macWakeAllowed
+func macWakeAllowed() C.int {
+	if b, err := loadBond(); err == nil && b.AllowWake {
+		return 1
+	}
+	return 0
+}
+
+//export macSetWake
+func macSetWake(on C.int) C.int {
+	if setAllowWake(on != 0) == nil {
+		return 1
+	}
+	return 0
+}
 
 var macQueue = make(chan func(), 128)
 
@@ -121,6 +156,7 @@ func startShare(id C.int, addr *C.char) {
 	q.status(msg)
 	startNetwork(peerUI{
 		platform: macOS, enqueue: macUI, ask: q.confirm,
+		lightDisplay: func() { C.lightLockedDisplay() },
 		status: func(b bond, msg string, finished bool) {
 			if finished {
 				message := C.CString(msg)
@@ -262,6 +298,7 @@ func (q quartz) home(l landing) {
 }
 func (q quartz) placed(side edgeSide) { _ = q.post(6, uint64(side)) }
 func (q quartz) pauseChanged()        { _ = q.post(11, 0) }
+func (q quartz) inputReleased() bool  { return C.inputReleased() != 0 }
 func (q quartz) scrollPixels(v, h int16) error {
 	return q.post(7, uint64(uint16(v))|uint64(uint16(h))<<16)
 }
@@ -382,7 +419,7 @@ func clipRead(extended bool) (byte, []byte) {
 	}
 	return byte(k), b
 }
-func clipWrite(k byte, b []byte) bool {
+func clipWrite(ctx context.Context, k byte, b []byte) bool {
 	if k == filesItem {
 		dir, err := clipboard.FileCache()
 		if err != nil {
@@ -399,7 +436,7 @@ func clipWrite(k byte, b []byte) bool {
 		}
 		b = []byte(strings.Join(paths, "\x00"))
 	}
-	return C.clipWrite(C.int(k), unsafe.Pointer(&b[0]), C.int(len(b))) != 0
+	return ctx.Err() == nil && C.clipWrite(C.int(k), unsafe.Pointer(&b[0]), C.int(len(b))) != 0
 }
 
 // All sheet interactions run on AppKit's thread. Only the final choice is

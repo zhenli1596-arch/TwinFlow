@@ -22,6 +22,9 @@ const (
 	enterAt
 	placementOrigin
 	crossingPause
+	wakeStandby
+	wakeRequest
+	wakeReceipt
 )
 
 type platform byte
@@ -57,6 +60,7 @@ type desktop interface {
 	home(landing)
 	placed(edgeSide)
 	pauseChanged()
+	inputReleased() bool
 }
 
 // All state transitions, native events and input injection run on the UI
@@ -72,6 +76,7 @@ type duplex struct {
 	mapSet             *deskMap
 	path               traversal
 	control            controlState
+	wake               wakeState
 	sending, receiving bool
 	serial, incoming   uint32
 	screen             desktop
@@ -83,6 +88,9 @@ type duplex struct {
 }
 
 func (d *duplex) local(p frame) {
+	if d.wake.peerLocked {
+		return
+	}
 	switch p[0] {
 	case enter:
 		if d.receiving || d.sending || d.control.paused() || !d.control.guard.until.IsZero() || d.blockedLayout() || (d.seamless && !d.arrangement.ready()) {
@@ -178,7 +186,7 @@ func (v alignment) valid(allowSizes bool) bool {
 		(allowSizes || v.sizes == (calibration{}))
 }
 func (d *duplex) change(v alignment) error {
-	if d.waitLayout || v == d.alignment {
+	if d.wake.peerLocked || d.waitLayout || v == d.alignment {
 		return nil
 	}
 	// Only an explicit edit releases a saved position.
@@ -226,6 +234,9 @@ func (d *duplex) commit(v alignment) error {
 	return nil
 }
 func (d *duplex) incomingFrame(p frame) error {
+	if d.wake.peerLocked {
+		return nil
+	}
 	switch p[0] {
 	case ping:
 		return nil

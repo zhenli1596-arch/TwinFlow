@@ -12,6 +12,9 @@ static int pauseModeForMenu(void){
     NSArray *args=NSProcessInfo.processInfo.arguments;
     return [args containsObject:@"--paused-view"]?1:[args containsObject:@"--peer-paused-view"]?2:0;
 }
+static BOOL peerIsLocked(void){
+    return preview?[NSProcessInfo.processInfo.arguments containsObject:@"--locked-view"]:macPeerLocked();
+}
 static void showDirection(void){
     if(!linked)return;
     NSString *direction=@[@"左侧",@"右侧",@"上方",@"下方"][side-1];
@@ -21,11 +24,14 @@ static void showDirection(void){
     if(issue)summary=issue==1?@"屏幕重叠，已暂停穿屏。请点「排列屏幕」调整。":@"屏幕未接壤，已暂停穿屏。请调整排列。";
     int paused=pauseModeForMenu();
     if(paused)summary=paused==1?@"本机已暂停穿屏，可在菜单栏恢复。剪贴板不受影响。":@"对方已暂停穿屏，请在对方电脑恢复。剪贴板不受影响。";
+    BOOL sleepingPeer=peerIsLocked();
+    if(sleepingPeer)summary=paused?@"对方已锁屏。恢复穿屏后可请求亮屏。":@"向相接边缘继续推鼠标可点亮对方屏幕。解锁后恢复共享。";
     info.stringValue=summary;
     refreshConnection();
-    statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":(issue||paused)?@" 穿屏暂停":@"";
+    statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":sleepingPeer?@" 对方已锁屏":(issue||paused)?@" 穿屏暂停":@"";
     statusItem.button.toolTip=summary;
-    networkCheck.enabled=layoutChoice.enabled=!sending&&!remote;
+    networkCheck.enabled=!sending&&!remote;
+    layoutChoice.enabled=networkCheck.enabled&&!sleepingPeer;
     arrangeButton.enabled=layoutChoice.enabled&&(preview||canArrange());
 }
 static void discardTap(CFMachPortRef *port){
@@ -151,10 +157,14 @@ static CGEventRef forwardTap(CGEventTapProxy proxy,CGEventType t,CGEventRef e,vo
     macForward(4,b,t==kCGEventLeftMouseDown||t==kCGEventRightMouseDown||t==kCGEventOtherMouseDown);
     return NULL;
 }
-static BOOL takeControl(int ratio,CGPoint anchor){
+int inputReleased(void){
     if(IsSecureEventInputEnabled()||NSApp.modalWindow||layoutSheet)return NO;
     for(int b=0;b<5;b++)if(CGEventSourceButtonState(kCGEventSourceStateHIDSystemState,b))return NO;
     for(int k=0;k<128;k++)if(k!=57&&CGEventSourceKeyState(kCGEventSourceStateHIDSystemState,k))return NO;
+    return YES;
+}
+static BOOL takeControl(int ratio,CGPoint anchor){
+    if(!inputReleased())return NO;
     CGEventMask mask=CGEventMaskBit(kCGEventKeyDown)|CGEventMaskBit(kCGEventKeyUp)|CGEventMaskBit(kCGEventFlagsChanged)|
         CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventLeftMouseUp)|CGEventMaskBit(kCGEventLeftMouseDragged)|
         CGEventMaskBit(kCGEventRightMouseDown)|CGEventMaskBit(kCGEventRightMouseUp)|CGEventMaskBit(kCGEventRightMouseDragged)|

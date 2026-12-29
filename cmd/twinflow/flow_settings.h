@@ -1,6 +1,6 @@
 // AppKit settings use the same top-left coordinate system as the display sheet.
 // Dynamic colors resolve when drawn, including after an appearance change.
-enum { TFWidth=800, TFHeight=560, TFBarWidth=204, TFMargin=26,
+enum { TFWidth=800, TFHeight=622, TFBarWidth=204, TFMargin=26,
        TFContent=TFWidth-TFBarWidth-2*TFMargin };
 
 static BOOL tfDark(void){

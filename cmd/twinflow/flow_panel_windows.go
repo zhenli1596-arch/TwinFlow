@@ -34,6 +34,8 @@ type controls struct {
 	scan                                    int
 	confirm                                 chan bool
 	locked, sleeping, menuOpen              bool
+	inactive, displayDark                   bool
+	displayWatch                            uintptr
 }
 
 var queue = make(chan func(), 32)
@@ -83,6 +85,7 @@ func load() {
 	ui.Blocked = e != nil
 	ui.rec = rec
 	ui.Trusted = len(rec.Key) > 0
+	ui.AllowWake = rec.AllowWake
 	ui.Name = rec.Name
 	ui.IP = rec.Address
 	ui.Side = rec.Side
@@ -99,7 +102,7 @@ func load() {
 	}
 }
 func scan() {
-	if ui.Scanning || ui.Waiting || ui.Connected || ui.Manual || ui.Blocked || ui.sleeping || ui.locked || tray.closing {
+	if ui.Scanning || ui.Waiting || ui.Connected || ui.Manual || ui.Blocked || ui.sleeping || ui.locked || ui.inactive || tray.closing {
 		return
 	}
 	if network == nil && !ui.Paused {
@@ -144,7 +147,7 @@ func scan() {
 }
 
 func connect() {
-	if ui.Waiting || ui.Connected || ui.Blocked || ui.locked || ui.sleeping || tray.closing {
+	if ui.Waiting || ui.Connected || ui.Blocked || ui.locked || ui.inactive || ui.sleeping || tray.closing {
 		return
 	}
 	addr := ui.IP
@@ -200,6 +203,7 @@ func watchWindows(addr string) {
 	}
 	startNetwork(peerUI{
 		platform: windowsOS, enqueue: dispatchUI, ask: ask,
+		lightDisplay: lightLockedDisplay,
 		status: func(b bond, msg string, finished bool) {
 			ui.confirm = nil
 			ui.Pin = ""
@@ -227,6 +231,8 @@ func watchWindows(addr string) {
 			ui.scan++
 			ui.Scanning = false
 			ui.Connected = true
+			ui.PeerLocked = false
+			ui.AllowWake = connected.wakeAllowed()
 			ui.Adapter = connected.adapter
 			win("SetTimer", ui.window, linkTimer, 1000, 0)
 			ui.Manual = false
@@ -249,6 +255,7 @@ func watchWindows(addr string) {
 			ui.Calibrating = false
 			ui.Plan = arrangement{}
 			ui.Connected = false
+			ui.PeerLocked = false
 			ui.Adapter = ""
 			win("KillTimer", ui.window, linkTimer)
 			ui.Receiving = false
@@ -303,7 +310,7 @@ func updateSizePreview() {
 }
 
 func editSize(id int) {
-	if connected == nil || active || ui.Receiving || !connected.calibratable || !connected.ready() {
+	if connected == nil || active || ui.Receiving || ui.PeerLocked || !connected.calibratable || !connected.ready() {
 		return
 	}
 	switch id {
@@ -336,6 +343,9 @@ func editSize(id int) {
 }
 
 func invoke(id int) {
+	if ui.locked || ui.inactive || ui.sleeping {
+		return
+	}
 	if ui.confirm != nil {
 		if id != primaryID && id != manualID {
 			return
@@ -401,6 +411,16 @@ func invoke(id int) {
 			toggleClip()
 			ui.Clip = clipRetry
 		}
+	case wakeID:
+		if !ui.Trusted || ui.Blocked || ui.Pin != "" {
+			return
+		}
+		if setAllowWake(!ui.AllowWake) != nil {
+			ui.Status = "无法保存唤醒设置，请检查配对状态。"
+			break
+		}
+		ui.AllowWake = !ui.AllowWake
+		ui.rec.AllowWake = ui.AllowWake
 	case leftID, rightID, topID, bottomID:
 		if ui.Connected && !active && !ui.Receiving {
 			chooseSide(edgeSide(id - leftID + 1))
@@ -436,11 +456,22 @@ func invoke(id int) {
 // Never keep remote control across a lock, user switch or suspend. Network
 // recovery is independent of whether the settings window is visible.
 func sessionChanged() {
-	if ui.sleeping || ui.locked {
+	if ui.sleeping || ui.locked || ui.inactive {
 		ui.scan++
 		ui.Scanning = false
+		win("KillTimer", ui.window, 1)
+		if ui.locked && !ui.sleeping && !ui.inactive && ui.displayWatch != 0 &&
+			((network != nil && network.parked.Load()) || parkForWake()) {
+			ui.Status = "本机已锁屏，解锁后恢复共享。"
+			redraw()
+			return
+		}
 		disconnect("已暂停，解锁或唤醒后恢复。")
-	} else if !ui.Paused {
+		return
+	}
+	stopParkedWake()
+	win("SetTimer", ui.window, 1, 6000, 0)
+	if !ui.Paused {
 		scan()
 	}
 }
@@ -494,7 +525,7 @@ func panelProc(h, id, w, l uintptr) uintptr {
 	}
 	switch id {
 	case 0x201: // WM_LBUTTONDOWN
-		if ui.Connected && !active && !ui.Receiving && !ui.Calibrating && ui.drag == nil {
+		if ui.Connected && !active && !ui.Receiving && !ui.PeerLocked && !ui.Calibrating && ui.drag == nil {
 			x, y := dragPoint(l)
 			if ui.drag = beginDrag(ui.Plan, panelDiagram, x, y); ui.drag != nil {
 				win("SetCapture", h)
@@ -543,6 +574,8 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		}
 	case 0x218: // WM_POWERBROADCAST
 		switch w {
+		case 0x8013: // PBT_POWERSETTINGCHANGE
+			displayChanged(l)
 		case 4:
 			ui.sleeping = true
 			sessionChanged()
@@ -553,10 +586,16 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		return 1
 	case 0x2b1: // WM_WTSSESSION_CHANGE
 		switch w {
-		case 2, 4, 7:
+		case 2, 4:
+			ui.inactive = true
+			sessionChanged()
+		case 1, 3:
+			ui.inactive = false
+			sessionChanged()
+		case 7:
 			ui.locked = true
 			sessionChanged()
-		case 1, 3, 8:
+		case 8:
 			ui.locked = false
 			sessionChanged()
 		}
@@ -652,7 +691,7 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		gdi("SetBkColor", w, colorRef(p.card))
 		return ui.brush
 	case 0x20:
-		if w == h && l&0xffff == 1 && ui.Connected && !ui.Receiving && !ui.Calibrating && ui.Plan.ready() {
+		if w == h && l&0xffff == 1 && ui.Connected && !ui.Receiving && !ui.PeerLocked && !ui.Calibrating && ui.Plan.ready() {
 			var pt point
 			win("GetCursorPos", uintptr(unsafe.Pointer(&pt)))
 			win("ScreenToClient", h, uintptr(unsafe.Pointer(&pt)))

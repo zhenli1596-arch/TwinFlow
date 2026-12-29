@@ -3,6 +3,7 @@
 #import <Cocoa/Cocoa.h>
 #import <Carbon/Carbon.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import "flow.h"
 #import "../../macos/motion.h"
 #import "_cgo_export.h"
@@ -14,7 +15,7 @@ static int side=2,armed;
 static NSString *peerName;
 static NSPopUpButton *layoutChoice;
 static NSButton *findPeer,*arrangeButton;
-static NSSwitch *networkCheck,*clip;
+static NSSwitch *networkCheck,*clip,*wakeCheck;
 static NSButton *cancelClip;
 static NSTextField *deviceName,*clipInfo;
 static void refreshConnection(void);
@@ -612,7 +613,7 @@ int deliver(int id,int op,uint64_t data){
     }
     case 6:closeLayoutSheet(NO);side=(int)data;armed=0;[layoutChoice selectItemAtIndex:side-1];showDirection();break;
     case 7:scroll(1,(int16_t)data,(int16_t)(data>>16));break;
-    case 11:armed=0;showDirection();break;
+    case 11:armed=0;if(macPeerLocked())closeLayoutSheet(NO);showDirection();break;
     }
     return 0;
 }
@@ -744,7 +745,7 @@ static int writeBoard(NSPasteboard *pb,int kind,const void *ptr,int size){
 int clipRead(void **ptr,int *size){
     __block int kind=0;
     dispatch_sync(dispatch_get_main_queue(),^{
-        if(sharing&&clip.state==NSControlStateValueOn)
+        if(sharing&&linked&&!macPeerLocked()&&clip.state==NSControlStateValueOn)
             kind=readBoard(NSPasteboard.generalPasteboard,ptr,size);
     });
     // TIFF encoding may take several frames. Keep it off the input thread.
@@ -764,7 +765,7 @@ int clipRead(void **ptr,int *size){
 int clipWrite(int kind,void *ptr,int size){
     __block int ok=0;
     dispatch_sync(dispatch_get_main_queue(),^{
-        if(sharing&&clip.state==NSControlStateValueOn)
+        if(sharing&&linked&&!macPeerLocked()&&clip.state==NSControlStateValueOn)
             ok=writeBoard(NSPasteboard.generalPasteboard,kind,ptr,size);
     });
     return ok;
@@ -816,9 +817,11 @@ void finishUpdate(void){
 - (void)start:(id)sender;
 - (void)selectNearby:(NSMenuItem*)sender;
 - (void)refreshConnection;
+- (void)lightLockedDisplay;
 - (void)selectPage:(NSInteger)page;
 @end
 static void refreshConnection(void){[(Controller*)NSApp.delegate refreshConnection];}
+void lightLockedDisplay(void){[(Controller*)NSApp.delegate lightLockedDisplay];}
 static void showDevices(void){[(Controller*)NSApp.delegate selectPage:0];}
 void sharingEnded(int id,const char *msg){
     if(session==id&&sharing){
@@ -866,7 +869,8 @@ static NSString *flowOptionKey(int i){
     TFOverview *overview;
     NSTextField *connectionState,*statusDot,*positionTitle;
     NSTextField *pairingNote;
-    BOOL resumeSharing,asleep,locked;
+    BOOL resumeSharing,asleep,locked,screenLocked,inactive,displayDark;
+    NSTimer *statusTimer;
     NSView *view;
 }
 - (void)show:(id)sender {
@@ -984,6 +988,14 @@ static NSString *flowOptionKey(int i){
     findPeer.enabled=NO;
     startShare(++session,(char*)ip.UTF8String);
 }
+- (void)wakeMode:(id)sender {
+    BOOL on=sender==wakeCheck?wakeCheck.state==NSControlStateValueOn:!wakeCheck.state;
+    if(!preview&&!macSetWake(on)){
+        wakeCheck.state=macWakeAllowed();
+        info.stringValue=@"无法保存唤醒设置，请检查配对状态。";NSBeep();return;
+    }
+    wakeCheck.state=on;
+}
 - (void)networkMode:(NSSwitch*)sender {
     BOOL on=sender.state==NSControlStateValueOn;
     if(preview)return;
@@ -1010,17 +1022,42 @@ static NSString *flowOptionKey(int i){
     info.stringValue=@"准备连接…";
     startShare(++session,NULL);
 }
+- (void)lightLockedDisplay {
+    if(asleep||inactive||!screenLocked||(!displayDark&&!CGDisplayIsAsleep(CGMainDisplayID())))return;
+    // One explicit, local display request. Never hold a sleep inhibitor.
+    IOPMAssertionID activity=kIOPMNullAssertionID;
+    if(IOPMAssertionDeclareUserActivity(CFSTR("TwinFlow paired display wake"),kIOPMUserActiveLocal,&activity)==kIOReturnSuccess){
+        IOPMAssertionRelease(activity);
+        displayDark=NO;
+    }
+}
 - (void)sessionState:(NSNotification*)n {
     NSString *name=n.name;
+    if([name isEqual:NSWorkspaceScreensDidSleepNotification]){displayDark=YES;return;}
+    if([name isEqual:NSWorkspaceScreensDidWakeNotification]){displayDark=NO;return;}
     if([name isEqual:NSWorkspaceWillSleepNotification])asleep=YES;
     if([name isEqual:NSWorkspaceDidWakeNotification])asleep=NO;
-    if([name isEqual:@"com.apple.screenIsLocked"]||[name isEqual:NSWorkspaceSessionDidResignActiveNotification])locked=YES;
-    if([name isEqual:@"com.apple.screenIsUnlocked"]||[name isEqual:NSWorkspaceSessionDidBecomeActiveNotification])locked=NO;
+    if([name isEqual:@"com.apple.screenIsLocked"])screenLocked=YES;
+    if([name isEqual:@"com.apple.screenIsUnlocked"])screenLocked=NO;
+    if([name isEqual:NSWorkspaceSessionDidResignActiveNotification])inactive=YES;
+    if([name isEqual:NSWorkspaceSessionDidBecomeActiveNotification])inactive=NO;
+    locked=screenLocked||inactive;
+    statusTimer.fireDate=(asleep||locked)?NSDate.distantFuture:[NSDate dateWithTimeIntervalSinceNow:1];
+    if(asleep||inactive||!screenLocked)macStopParked();
     if(asleep||locked){
-        if(sharing){resumeSharing=YES;[self start:nil];}
+        if(sharing){
+            resumeSharing=YES;
+            if(!asleep&&!inactive&&screenLocked&&macParkWake()){
+                sharing=NO;++session;
+                setClip(NO,0,@"解锁后恢复同步。");
+                info.stringValue=@"本机已锁屏，解锁后恢复共享。";
+                [self refreshConnection];
+            }else [self start:nil];
+        }
     }else if(resumeSharing){
         resumeSharing=NO;if(!sharing&&CGPreflightPostEventAccess())[self start:nil];
     }
+    [self refreshConnection];
 }
 - (void)screenChanged:(NSNotification*)note {if(linked)refreshMacDisplay();}
 - (void)checkForUpdate:(id)sender {requestUpdate(1);}
@@ -1040,8 +1077,10 @@ static NSString *flowOptionKey(int i){
     BOOL confirming=!approve.hidden;
     int record=linked?1:preview?[NSProcessInfo.processInfo.arguments containsObject:@"--permission-view"]:bondState();
     BOOL paired=record!=0;
+    wakeCheck.enabled=record==1&&!confirming&&!asleep&&!locked;
+    if(record!=1)wakeCheck.state=NSControlStateValueOff;
     connectionState.stringValue=confirming?@"等待确认":sending?@"正在控制对方":remote?@"对方控制中":
-        linked?@"已连接":sharing?@"等待连接":@"未共享";
+        linked&&peerIsLocked()?@"对方已锁屏":linked?@"已连接":sharing?@"等待连接":@"未共享";
     statusDot.textColor=linked?NSColor.systemGreenColor:sharing?NSColor.systemOrangeColor:NSColor.tertiaryLabelColor;
     start.title=sharing?@"停止共享":@"开始共享";
     start.bezelColor=sharing?nil:NSColor.controlAccentColor;
@@ -1129,7 +1168,7 @@ static NSString *flowOptionKey(int i){
     approve.hidden=deny.hidden=YES;
 
     tfHeading(page,@"共享选项",346);
-    TFGroup *options=tfGroup(page,372,124,@[@62]);
+    TFGroup *options=tfGroup(page,372,186,@[@62,@124]);
     tfRow(options,@"双向剪贴板",11);
     clipInfo=tfNote(options,@"",32);
     clip=tfSwitch(options,@"双向剪贴板",31,self,@selector(changeClipboard:));
@@ -1141,12 +1180,17 @@ static NSString *flowOptionKey(int i){
     networkCheck=tfSwitch(options,@"仅用实体网卡",93,self,@selector(networkMode:));
     networkCheck.state=(preview||hardwareMode())?NSControlStateValueOn:NSControlStateValueOff;
     networkCheck.toolTip=@"仅允许本机有线和 Wi-Fi，排除 VPN 和虚拟网卡。可在菜单栏的「连接网卡」中指定网卡。";
-    TFGroup *key=[[TFGroup alloc] initWithFrame:NSMakeRect(2,515,39,23)];
+    tfRow(options,@"允许对方唤醒本机",135);
+    tfNote(options,@"锁屏后，对方推向相接边缘可点亮屏幕。电脑仍会正常睡眠。",156);
+    wakeCheck=tfSwitch(options,@"允许对方唤醒本机",155,self,@selector(wakeMode:));
+    wakeCheck.state=preview?[NSProcessInfo.processInfo.arguments containsObject:@"--wake-view"]:macWakeAllowed();
+    wakeCheck.toolTip=@"只允许已配对的电脑在锁屏时请求亮屏。休眠或切换用户后不可用。";
+    TFGroup *key=[[TFGroup alloc] initWithFrame:NSMakeRect(2,577,39,23)];
     [page addSubview:key];
     NSTextField *text=tfText(key,@"F12",NSMakeRect(0,3,39,17),12,NSFontWeightMedium);
     text.alignment=NSTextAlignmentCenter;text.textColor=NSColor.labelColor;
-    tfText(page,@"快速返回本机",NSMakeRect(50,518,220,19),12,NSFontWeightRegular);
-    forget=tfButton(page,@"取消配对…",NSMakeRect(TFContent-108,510,112,32),self,@selector(unpair:));
+    tfText(page,@"快速返回本机",NSMakeRect(50,580,220,19),12,NSFontWeightRegular);
+    forget=tfButton(page,@"取消配对…",NSMakeRect(TFContent-108,572,112,32),self,@selector(unpair:));
     [self refreshConnection];
 }
 - (void)buildMouse {
@@ -1236,6 +1280,8 @@ static NSString *flowOptionKey(int i){
         peerName=@"Studio";sharing=linked=YES;peerMac=NO;side=2;
         [layoutChoice selectItemAtIndex:1];
         setClip(YES,1,@"正在双向同步文字、截图和文件");
+        if([args containsObject:@"--wake-view"])wakeCheck.state=NSControlStateValueOn;
+        if(peerIsLocked())setClip(NO,0,@"对方已锁屏，解锁后恢复同步");
         showDirection();
     }
     if([args containsObject:@"--pair-view"]){
@@ -1266,6 +1312,8 @@ static NSString *flowOptionKey(int i){
         int mode=pauseModeForMenu();
         NSMenuItem *pause=[test itemWithTitle:mode==1?@"恢复穿屏":mode==2?@"对方已暂停穿屏":@"暂停穿屏"];
         if(!pause||pause.enabled!=(mode!=2))exit(3);
+        NSMenuItem *wake=[test itemWithTitle:@"允许对方唤醒本机"];
+        if(!wake||wake.enabled!=wakeCheck.enabled||wake.state!=wakeCheck.state)exit(4);
         if([test itemWithTitle:@"连接网卡"].submenu.numberOfItems<1 ||
            [test itemWithTitle:@"剪贴板传输"].submenu.numberOfItems<5 ||
            [test itemWithTitle:@"本地增强"]==nil ||
@@ -1316,7 +1364,7 @@ static NSString *flowOptionKey(int i){
     [edit.submenu addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
     NSApp.mainMenu=main;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
-    for(NSString *event in @[NSWorkspaceWillSleepNotification,NSWorkspaceDidWakeNotification,NSWorkspaceSessionDidResignActiveNotification,NSWorkspaceSessionDidBecomeActiveNotification])
+    for(NSString *event in @[NSWorkspaceWillSleepNotification,NSWorkspaceDidWakeNotification,NSWorkspaceSessionDidResignActiveNotification,NSWorkspaceSessionDidBecomeActiveNotification,NSWorkspaceScreensDidSleepNotification,NSWorkspaceScreensDidWakeNotification])
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(sessionState:) name:event object:nil];
     for(NSString *event in @[@"com.apple.screenIsLocked",@"com.apple.screenIsUnlocked"])
         [NSDistributedNotificationCenter.defaultCenter addObserver:self selector:@selector(sessionState:) name:event object:nil];
@@ -1328,7 +1376,7 @@ static NSString *flowOptionKey(int i){
         if(CGPreflightPostEventAccess())[self start:nil];
         else info.stringValue=@"已有配对。请点击开始共享，根据系统提示授权后重连。";
     }
-    NSTimer *timer=[NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *t){
+    statusTimer=[NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *t){
         if(linkItem||(linked&&window.visible))[self updateLinkLabel];
         if((local||sharing)&&!CGPreflightPostEventAccess()){
             if(local)[self toggle:nil];
@@ -1336,8 +1384,8 @@ static NSString *flowOptionKey(int i){
             info.stringValue=@"控制权限已失效，已停止共享和本地增强";
         }
     }];
-    timer.tolerance=.1;
-    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+    statusTimer.tolerance=.1;
+    [NSRunLoop.mainRunLoop addTimer:statusTimer forMode:NSRunLoopCommonModes];
 }
 @end
 void runApp(void){

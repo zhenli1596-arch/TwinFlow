@@ -31,6 +31,9 @@
     NSMenuItem *board=add(menu,title,@selector(quickClipboard:));
     board.enabled=linked&&clip.enabled;board.state=clip.state;
     board.toolTip=clipInfo.stringValue;
+    NSMenuItem *wake=add(menu,@"允许对方唤醒本机",@selector(wakeMode:));
+    wake.enabled=wakeCheck.enabled;wake.state=wakeCheck.state;
+    wake.toolTip=wakeCheck.toolTip;
     add(menu,@"本地增强",@selector(toggle:)).state=toggle.state;
     [menu addItem:NSMenuItem.separatorItem];
     char *raw=preview?strdup("{\"Choices\":[[\"\",\"自动（有线优先）\"]],\"Interface\":\"\",\"MiB\":16}"):menuOptions();

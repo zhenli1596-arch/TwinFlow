@@ -13,6 +13,8 @@ int testPasteboard(void);
 int showUpdate(const char *text,int confirm);
 void finishUpdate(void);
 void enqueueUI(void);
+void lightLockedDisplay(void);
+int inputReleased(void);
 void sharingEnded(int id,const char *msg);
 int connectScreen(int id,int peer,const char *name,const char *adapter);
 void disconnectScreen(int id);

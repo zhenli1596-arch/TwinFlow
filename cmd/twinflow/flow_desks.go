@@ -190,6 +190,7 @@ func (m *deskMap) cross(t *traversal, x, y, dx, dy int) bool {
 		}
 		if ok {
 			t.entry = l
+			t.entrySide = c.side
 			return true
 		}
 	}

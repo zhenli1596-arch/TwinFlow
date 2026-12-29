@@ -40,15 +40,16 @@ func roleFor(server bool) networkRole {
 }
 
 type bond struct {
-	Role    networkRole `json:",omitempty"`
-	Side    edgeSide    `json:",omitempty"`
-	Shift   int         `json:",omitempty"`
-	Sizes   calibration `json:",omitzero"`
-	Name    string
-	Address string
-	Key     []byte
-	Clip    clipMode        `json:",omitempty"`
-	Layouts []layoutProfile `json:",omitempty"`
+	Role      networkRole `json:",omitempty"`
+	Side      edgeSide    `json:",omitempty"`
+	Shift     int         `json:",omitempty"`
+	Sizes     calibration `json:",omitzero"`
+	Name      string
+	Address   string
+	Key       []byte
+	Clip      clipMode        `json:",omitempty"`
+	AllowWake bool            `json:",omitempty"`
+	Layouts   []layoutProfile `json:",omitempty"`
 }
 
 func deviceName(s string) string {

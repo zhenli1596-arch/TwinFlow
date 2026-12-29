@@ -146,7 +146,7 @@ func (c *controlState) mode() pauseMode {
 }
 
 func (d *duplex) announcePause() {
-	if d.control.syncPause {
+	if d.control.syncPause && !d.wake.peerLocked {
 		p := frame{crossingPause}
 		if d.control.local {
 			p[1] = 1

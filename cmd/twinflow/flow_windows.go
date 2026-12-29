@@ -5,6 +5,7 @@ package main
 import (
 	"twinhi.d/local/internal/clipboard"
 
+	"context"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -107,7 +108,7 @@ func clipRead(extended bool) (byte, []byte) {
 	}
 	return 2, clipboard.DIBToPNG(b)
 }
-func clipWrite(k byte, b []byte) bool {
+func clipWrite(ctx context.Context, k byte, b []byte) bool {
 	f := uintptr(8)
 	if k == filesItem {
 		dir, e := clipboard.FileCache()
@@ -133,7 +134,7 @@ func clipWrite(k byte, b []byte) bool {
 	} else {
 		b = clipboard.PNGToDIB(b)
 	}
-	if len(b) == 0 {
+	if ctx.Err() != nil || len(b) == 0 {
 		return false
 	}
 	runtime.LockOSThread()
@@ -157,7 +158,7 @@ func clipWrite(k byte, b []byte) bool {
 		return false
 	}
 	defer win("CloseClipboard")
-	if win("EmptyClipboard") != 0 && win("SetClipboardData", f, h) != 0 {
+	if ctx.Err() == nil && win("EmptyClipboard") != 0 && win("SetClipboardData", f, h) != 0 {
 		h = 0
 		return true
 	}

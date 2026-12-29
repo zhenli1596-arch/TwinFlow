@@ -109,6 +109,7 @@ const (
 	clipUnsupported
 	clipSkipped
 	clipWriteFailed
+	clipLocked
 )
 
 // Encode transient progress in the existing UI state channel.
@@ -145,6 +146,8 @@ func (v clipView) message() string {
 		return "未发送。请检查大小、文件夹开关、名称和对方版本"
 	case clipWriteFailed:
 		return "未能写入剪贴板，请重新复制"
+	case clipLocked:
+		return "对方已锁屏，解锁后恢复同步"
 	default:
 		return "连接后可开启文字、截图和文件同步"
 	}
@@ -213,7 +216,9 @@ func pairedClipboard(ctx context.Context, c net.Conn, server bool, key []byte, b
 	if dir, e := clipboard.FileCache(); e == nil {
 		clipboard.CleanBatches(dir, time.Now(), 8)
 	}
-	device := clipDevice{extended: extended, version: clipVersion, read: func() (byte, []byte) { return clipRead(extended) }, write: clipWrite, save: func(m clipMode) error {
+	device := clipDevice{extended: extended, version: clipVersion, read: func() (byte, []byte) { return clipRead(extended) }, write: func(k byte, data []byte) bool {
+		return clipWrite(ctx, k, data)
+	}, save: func(m clipMode) error {
 		return changeBond(ctx, key, func(b *bond) { b.Clip = m })
 	}, show: show}
 	syncClip(ctx, c, server, b.Clip, buttons, device, 200*time.Millisecond)
@@ -356,6 +361,9 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 				schedule()
 			} else if state.view() == clipActive {
 				ok := d.write(i.k, i.b)
+				if ctx.Err() != nil {
+					return
+				}
 				last = d.version()
 				if !ok {
 					d.show(clipWriteFailed)

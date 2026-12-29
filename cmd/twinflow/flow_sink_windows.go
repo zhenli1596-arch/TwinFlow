@@ -73,9 +73,18 @@ func (s *winScreen) placed(side edgeSide) {
 	}
 	redraw()
 }
+func (s *winScreen) inputReleased() bool { return inputReleased() }
 func (s *winScreen) pauseChanged() {
 	armed = false
 	ui.Crossing = connected.control.mode()
+	ui.PeerLocked = connected.wake.peerLocked
+	if ui.PeerLocked {
+		endDrag(false)
+		ui.Calibrating = false
+		ui.Plan = connected.arrangement
+		ui.Adapter = linkSummary()
+		win("KillTimer", ui.window, linkTimer)
+	}
 	queuePanelRefresh()
 }
 func (s *winScreen) home(l landing) {
@@ -95,7 +104,7 @@ func (s *winScreen) enter(l landing) error {
 	if ui.menuOpen {
 		return errDesktopBusy
 	}
-	if ui.locked || ui.sleeping || active || !ui.Connected {
+	if ui.locked || ui.sleeping || ui.inactive || ui.PeerLocked || active || !ui.Connected {
 		return errors.New("当前无法接管")
 	}
 	w, h := monitorSize()

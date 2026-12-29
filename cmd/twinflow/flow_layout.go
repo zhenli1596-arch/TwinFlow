@@ -191,10 +191,11 @@ func (b *borderMotion) cross(a arrangement, p, move vector) (landing, bool) {
 // desktops. Returning is local, even if TLS is still delivering earlier moves.
 type traversal struct {
 	borderMotion
-	at      vector
-	entry   landing
-	buttons byte
-	gesture byte
+	at        vector
+	entry     landing
+	entrySide edgeSide
+	buttons   byte
+	gesture   byte
 }
 
 func (t *traversal) advance(a arrangement, dx, dy int, buttons byte) (landing, bool) {
@@ -256,6 +257,15 @@ func (d *duplex) refreshDisplay() error {
 }
 
 func (d *duplex) crossing(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
+	pos, hit := d.crossBoundary(armed, x, y, dx, dy, w, h)
+	if d.wake.peerLocked {
+		d.tryWake(hit, x, y, dx, dy, time.Now())
+		return 0, false
+	}
+	return pos, hit
+}
+
+func (d *duplex) crossBoundary(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
 	if d.sending || d.receiving || d.control.paused() || d.blockedLayout() {
 		return 0, false
 	}
@@ -280,6 +290,7 @@ func (d *duplex) crossing(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
 		return 0, false
 	}
 	d.path.entry = entry
+	d.path.entrySide = d.side
 	if d.side >= topEdge {
 		return x, true
 	}

@@ -170,6 +170,9 @@ func trayTip(v panelState, remote bool) string {
 		if v.Crossing == pausedThere {
 			return "TwinFlow · 对方已暂停穿屏"
 		}
+		if v.PeerLocked {
+			return "TwinFlow · 对方已锁屏 · 向相接边缘推鼠标可请求亮屏"
+		}
 		if v.Plan.ready() && v.Plan.grouped() && len(v.Plan.desks().seams) == 0 {
 			return "TwinFlow · 穿屏暂停，请打开窗口调整屏幕排列"
 		}
