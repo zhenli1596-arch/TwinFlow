@@ -16,6 +16,7 @@ const (
 	trayFolders   = 7
 	trayCrossing  = 8
 	trayWake      = 9
+	trayGame      = 10
 	trayAdapter   = 100
 	trayOpen      = 1
 	trayPause     = 2
@@ -182,6 +183,10 @@ func trayMenu() {
 	if ui.Trusted && !ui.Blocked && ui.Pin == "" {
 		choice(menu, trayWake, "允许对方唤醒本机", ui.AllowWake)
 	}
+	choice(menu, trayGame, "游戏模式", ui.GameMode)
+	if sub := submenu("指定游戏"); sub != 0 {
+		fillGameMenu(sub, opt.Games)
+	}
 	if sub := submenu("剪贴板传输"); sub != 0 {
 		choice(sub, trayFolders, "允许发送文件夹", opt.Folders)
 		win("AppendMenuW", sub, 0x800, 0, 0)
@@ -215,6 +220,10 @@ func trayMenu() {
 	confirm := func(text string) bool {
 		return win("MessageBoxW", ui.window, uintptr(unsafe.Pointer(wide(text))), uintptr(unsafe.Pointer(wide("TwinFlow"))), 0x124) == 6
 	}
+	if id >= addGameCommand {
+		handleGameCommand(id, opt.Games)
+		return
+	}
 	if id >= trayAdapter && int(id-trayAdapter) < len(choices) {
 		if active || ui.Receiving || ui.Pin != "" || ui.Calibrating {
 			return
@@ -236,8 +245,10 @@ func trayMenu() {
 	switch id {
 	case trayWake:
 		invoke(wakeID)
+	case trayGame:
+		invoke(gameID)
 	case trayCrossing:
-		if setCrossingPaused(mode == crossingEnabled) != nil {
+		if setCrossingPaused(mode != pausedHere) != nil {
 			win("MessageBoxW", ui.window, uintptr(unsafe.Pointer(wide("无法更改穿屏设置。"))), uintptr(unsafe.Pointer(wide("TwinFlow"))), 0x10)
 		}
 	case trayClip:

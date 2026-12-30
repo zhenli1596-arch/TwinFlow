@@ -164,6 +164,9 @@ func trayTip(v panelState, remote bool) string {
 	case v.Connected && remote:
 		return "TwinFlow · 正在控制对方 · F12 返回"
 	case v.Connected:
+		if v.Crossing == pausedGame {
+			return "TwinFlow · 游戏模式 · 已暂停穿屏和唤醒"
+		}
 		if v.Crossing == pausedHere {
 			return "TwinFlow · 本机已暂停穿屏 · 右键恢复"
 		}

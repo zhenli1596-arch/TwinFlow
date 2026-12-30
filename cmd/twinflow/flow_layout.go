@@ -258,6 +258,11 @@ func (d *duplex) refreshDisplay() error {
 
 func (d *duplex) crossing(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
 	pos, hit := d.crossBoundary(armed, x, y, dx, dy, w, h)
+	if hit && d.watch.probe != nil {
+		if d.checkGame(false) != nil || d.control.paused() {
+			return 0, false
+		}
+	}
 	if d.wake.peerLocked {
 		d.tryWake(hit, x, y, dx, dy, time.Now())
 		return 0, false

@@ -74,9 +74,10 @@ type controlState struct {
 	departure   landing
 	syncPause   bool
 	local, peer bool
+	game        bool // transient, never persisted as a user pause
 }
 
-func (c *controlState) paused() bool { return c.local || c.peer }
+func (c *controlState) paused() bool { return c.local || c.game || c.peer }
 
 // Save the original screen and position before the traversal starts tracking
 // the other desktop. A normal return still uses the live crossing point.
@@ -133,11 +134,15 @@ const (
 	crossingEnabled pauseMode = iota
 	pausedHere
 	pausedThere
+	pausedGame
 )
 
 func (c *controlState) mode() pauseMode {
 	if c.local {
 		return pausedHere
+	}
+	if c.game {
+		return pausedGame
 	}
 	if c.peer {
 		return pausedThere
@@ -148,7 +153,7 @@ func (c *controlState) mode() pauseMode {
 func (d *duplex) announcePause() {
 	if d.control.syncPause && !d.wake.peerLocked {
 		p := frame{crossingPause}
-		if d.control.local {
+		if d.control.local || d.control.game {
 			p[1] = 1
 		}
 		d.emit(p)
@@ -159,13 +164,21 @@ func (d *duplex) announcePause() {
 // Release any live visit before notifying the peer. Leave TLS and the
 // independently consented clipboard stream untouched.
 func (d *duplex) setPause(local, paused bool) error {
-	flag := &d.control.peer
 	if local {
-		flag = &d.control.local
+		return d.setVeto(&d.control.local, paused)
 	}
+	return d.setVeto(&d.control.peer, paused)
+}
+
+func (d *duplex) setGame(active bool) error {
+	return d.setVeto(&d.control.game, active)
+}
+
+func (d *duplex) setVeto(flag *bool, paused bool) error {
 	if *flag == paused {
 		return nil
 	}
+	wasLocal := d.control.local || d.control.game
 	*flag = paused
 	if paused {
 		if d.sending {
@@ -180,7 +193,14 @@ func (d *duplex) setPause(local, paused bool) error {
 	}
 	d.path = traversal{}
 	d.control.guard = reentryGuard{}
-	if local {
+	d.wake.start = time.Time{}
+	d.wake.distance = 0
+	if flag == &d.control.game && !paused && !d.control.paused() {
+		d.control.guard.arm(time.Now())
+	}
+	// The wire carries only an aggregate veto. A peer never receives
+	// the game name, installation path, category or list.
+	if wasLocal != (d.control.local || d.control.game) {
 		d.announcePause()
 	}
 	d.screen.pauseChanged()

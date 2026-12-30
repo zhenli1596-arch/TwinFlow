@@ -4,6 +4,7 @@
 #import <Carbon/Carbon.h>
 #import <IOKit/hidsystem/IOLLEvent.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import "flow.h"
 #import "../../macos/motion.h"
 #import "_cgo_export.h"
@@ -15,7 +16,7 @@ static int side=2,armed;
 static NSString *peerName;
 static NSPopUpButton *layoutChoice;
 static NSButton *findPeer,*arrangeButton;
-static NSSwitch *networkCheck,*clip,*wakeCheck;
+static NSSwitch *networkCheck,*clip,*wakeCheck,*gameCheck;
 static NSButton *cancelClip;
 static NSTextField *deviceName,*clipInfo;
 static void refreshConnection(void);
@@ -613,7 +614,14 @@ int deliver(int id,int op,uint64_t data){
     }
     case 6:closeLayoutSheet(NO);side=(int)data;armed=0;[layoutChoice selectItemAtIndex:side-1];showDirection();break;
     case 7:scroll(1,(int16_t)data,(int16_t)(data>>16));break;
-    case 11:armed=0;if(macPeerLocked())closeLayoutSheet(NO);showDirection();break;
+    case 11:
+        armed=0;
+        if(boundaryTap&&gameSuspended!=(data!=0)){
+            gameSuspended=data!=0;
+            CGEventTapEnable(boundaryTap,!gameSuspended);
+        }
+        if(macPeerLocked())closeLayoutSheet(NO);
+        showDirection();break;
     }
     return 0;
 }
@@ -1059,7 +1067,13 @@ static NSString *flowOptionKey(int i){
     }
     [self refreshConnection];
 }
-- (void)screenChanged:(NSNotification*)note {if(linked)refreshMacDisplay();}
+- (void)gameChanged:(NSNotification*)note {
+    if(linked&&gameCheck.state&&!locked&&!asleep)macCheckGame();
+}
+- (void)screenChanged:(NSNotification*)note {
+    if(linked)refreshMacDisplay();
+    [self gameChanged:note];
+}
 - (void)checkForUpdate:(id)sender {requestUpdate(1);}
 - (void)applicationWillTerminate:(NSNotification*)n {
     stopShare();disconnectScreen(session);sharing=NO;++session;enableLocal(NO);
@@ -1167,30 +1181,37 @@ static NSString *flowOptionKey(int i){
     deny=tfButton(group,@"拒绝",NSMakeRect(TFContent-215,224,84,32),self,@selector(decide:));
     approve.hidden=deny.hidden=YES;
 
-    tfHeading(page,@"共享选项",346);
-    TFGroup *options=tfGroup(page,372,186,@[@62,@124]);
-    tfRow(options,@"双向剪贴板",11);
-    clipInfo=tfNote(options,@"",32);
-    clip=tfSwitch(options,@"双向剪贴板",31,self,@selector(changeClipboard:));
+    tfHeading(page,@"共享选项",340);
+    TFGroup *options=tfGroup(page,366,212,@[@53,@106,@159]);
+    tfRow(options,@"双向剪贴板",6);
+    clipInfo=tfNote(options,@"",27);
+    clip=tfSwitch(options,@"双向剪贴板",27,self,@selector(changeClipboard:));
     clip.toolTip=@"首次需两端同意。复制的内容可能包含密码。文件夹与大小限制可在菜单栏的「剪贴板传输」中设置。";
-    cancelClip=tfButton(options,@"取消请求",NSMakeRect(TFContent-105,15,95,32),self,@selector(changeClipboard:));
+    cancelClip=tfButton(options,@"取消请求",NSMakeRect(TFContent-105,11,95,32),self,@selector(changeClipboard:));
     setClip(NO,0,@"连接后可同步文字、截图和文件。");
-    tfRow(options,@"仅用实体网卡",73);
-    adapterInfo=tfNote(options,@"",94);
-    networkCheck=tfSwitch(options,@"仅用实体网卡",93,self,@selector(networkMode:));
+    tfRow(options,@"仅用实体网卡",59);
+    adapterInfo=tfNote(options,@"",80);
+    networkCheck=tfSwitch(options,@"仅用实体网卡",80,self,@selector(networkMode:));
     networkCheck.state=(preview||hardwareMode())?NSControlStateValueOn:NSControlStateValueOff;
     networkCheck.toolTip=@"仅允许本机有线和 Wi-Fi，排除 VPN 和虚拟网卡。可在菜单栏的「连接网卡」中指定网卡。";
-    tfRow(options,@"允许对方唤醒本机",135);
-    tfNote(options,@"锁屏后，对方推向相接边缘可点亮屏幕。电脑仍会正常睡眠。",156);
-    wakeCheck=tfSwitch(options,@"允许对方唤醒本机",155,self,@selector(wakeMode:));
+    tfRow(options,@"允许对方唤醒本机",112);
+    tfNote(options,@"锁屏后，对方推向相接边缘可点亮屏幕。电脑仍会正常睡眠。",133);
+    wakeCheck=tfSwitch(options,@"允许对方唤醒本机",133,self,@selector(wakeMode:));
     wakeCheck.state=preview?[NSProcessInfo.processInfo.arguments containsObject:@"--wake-view"]:macWakeAllowed();
     wakeCheck.toolTip=@"只允许已配对的电脑在锁屏时请求亮屏。休眠或切换用户后不可用。";
-    TFGroup *key=[[TFGroup alloc] initWithFrame:NSMakeRect(2,577,39,23)];
+    tfRow(options,@"游戏模式",165);
+    tfText(options,@"全屏游戏时暂停穿屏和唤醒，切出后自动恢复。",NSMakeRect(16,186,TFContent-194,20),12,NSFontWeightRegular);
+    gameCheck=tfSwitch(options,@"游戏模式",186,self,@selector(toggleGameMode:));
+    gameCheck.state=preview?[NSProcessInfo.processInfo.arguments containsObject:@"--game-view"]:macGameMode();
+    gameCheck.toolTip=@"包括无边框全屏。自动识别不到时，可手动指定本机的游戏应用。";
+    NSButton *games=tfButton(options,@"指定游戏…",NSMakeRect(TFContent-187,170,105,32),self,@selector(manageGames:));
+    games.toolTip=@"添加或移除本机的游戏应用。名单保存在本机。";
+    TFGroup *key=[[TFGroup alloc] initWithFrame:NSMakeRect(2,595,39,23)];
     [page addSubview:key];
     NSTextField *text=tfText(key,@"F12",NSMakeRect(0,3,39,17),12,NSFontWeightMedium);
     text.alignment=NSTextAlignmentCenter;text.textColor=NSColor.labelColor;
-    tfText(page,@"快速返回本机",NSMakeRect(50,580,220,19),12,NSFontWeightRegular);
-    forget=tfButton(page,@"取消配对…",NSMakeRect(TFContent-108,572,112,32),self,@selector(unpair:));
+    tfText(page,@"快速返回本机",NSMakeRect(50,598,220,19),12,NSFontWeightRegular);
+    forget=tfButton(page,@"取消配对…",NSMakeRect(TFContent-108,590,112,32),self,@selector(unpair:));
     [self refreshConnection];
 }
 - (void)buildMouse {
@@ -1314,6 +1335,8 @@ static NSString *flowOptionKey(int i){
         if(!pause||pause.enabled!=(mode!=2))exit(3);
         NSMenuItem *wake=[test itemWithTitle:@"允许对方唤醒本机"];
         if(!wake||wake.enabled!=wakeCheck.enabled||wake.state!=wakeCheck.state)exit(4);
+        NSMenuItem *game=[test itemWithTitle:@"游戏模式"];
+        if(!game||game.state!=gameCheck.state||[test itemWithTitle:@"指定游戏"].submenu.numberOfItems<1)exit(5);
         if([test itemWithTitle:@"连接网卡"].submenu.numberOfItems<1 ||
            [test itemWithTitle:@"剪贴板传输"].submenu.numberOfItems<5 ||
            [test itemWithTitle:@"本地增强"]==nil ||
@@ -1364,6 +1387,8 @@ static NSString *flowOptionKey(int i){
     [edit.submenu addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
     NSApp.mainMenu=main;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(screenChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    for(NSString *event in @[NSWorkspaceDidActivateApplicationNotification,NSWorkspaceActiveSpaceDidChangeNotification])
+        [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(gameChanged:) name:event object:nil];
     for(NSString *event in @[NSWorkspaceWillSleepNotification,NSWorkspaceDidWakeNotification,NSWorkspaceSessionDidResignActiveNotification,NSWorkspaceSessionDidBecomeActiveNotification,NSWorkspaceScreensDidSleepNotification,NSWorkspaceScreensDidWakeNotification])
         [NSWorkspace.sharedWorkspace.notificationCenter addObserver:self selector:@selector(sessionState:) name:event object:nil];
     for(NSString *event in @[@"com.apple.screenIsLocked",@"com.apple.screenIsUnlocked"])
@@ -1377,6 +1402,7 @@ static NSString *flowOptionKey(int i){
         else info.stringValue=@"已有配对。请点击开始共享，根据系统提示授权后重连。";
     }
     statusTimer=[NSTimer timerWithTimeInterval:1 repeats:YES block:^(NSTimer *t){
+        if(linked&&gameCheck.state)macCheckGame();
         if(linkItem||(linked&&window.visible))[self updateLinkLabel];
         if((local||sharing)&&!CGPreflightPostEventAccess()){
             if(local)[self toggle:nil];

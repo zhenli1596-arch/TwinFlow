@@ -4,7 +4,7 @@ package main
 
 /*
 #cgo CFLAGS: -fblocks -fobjc-arc
-#cgo LDFLAGS: -framework Cocoa -framework ApplicationServices -framework Carbon -framework IOKit
+#cgo LDFLAGS: -framework Cocoa -framework ApplicationServices -framework Carbon -framework IOKit -framework UniformTypeIdentifiers
 #include <stdlib.h>
 #include "flow.h"
 */
@@ -297,8 +297,14 @@ func (q quartz) home(l landing) {
 	_ = q.post(5, l.packed())
 }
 func (q quartz) placed(side edgeSide) { _ = q.post(6, uint64(side)) }
-func (q quartz) pauseChanged()        { _ = q.post(11, 0) }
-func (q quartz) inputReleased() bool  { return C.inputReleased() != 0 }
+func (q quartz) pauseChanged() {
+	var game uint64
+	if connected != nil && connected.control.game {
+		game = 1
+	}
+	_ = q.post(11, game)
+}
+func (q quartz) inputReleased() bool { return C.inputReleased() != 0 }
 func (q quartz) scrollPixels(v, h int16) error {
 	return q.post(7, uint64(uint16(v))|uint64(uint16(h))<<16)
 }

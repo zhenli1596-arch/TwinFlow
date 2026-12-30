@@ -76,6 +76,7 @@ type duplex struct {
 	mapSet             *deskMap
 	path               traversal
 	control            controlState
+	watch              gameWatch
 	wake               wakeState
 	sending, receiving bool
 	serial, incoming   uint32
@@ -320,6 +321,9 @@ func (d *duplex) incomingFrame(p frame) error {
 	case enter, enterAt:
 		if (p[0] == enterAt) != (d.mapSet != nil) {
 			return errDisplay
+		}
+		if err := d.checkGame(false); err != nil {
+			return err
 		}
 		id := le.Uint32(p[4:])
 		if p[0] == enterAt {

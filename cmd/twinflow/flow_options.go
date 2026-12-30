@@ -17,6 +17,8 @@ type localOptions struct {
 	Folders        bool
 	MiB            int
 	CrossingPaused bool
+	GameMode       bool     `json:",omitempty"`
+	Games          []string `json:",omitempty"`
 }
 
 var optionLock sync.Mutex

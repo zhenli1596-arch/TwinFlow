@@ -81,6 +81,7 @@ func init() {
 }
 func load() {
 	ui.PhysicalOnly = physicalOnly()
+	ui.GameMode = options().GameMode
 	rec, e := loadBond()
 	ui.Blocked = e != nil
 	ui.rec = rec
@@ -172,6 +173,13 @@ func connect() {
 	redraw()
 }
 
+func stopInputMonitor() {
+	monitoring = false
+	armed = false
+	devices := [2]device{{1, 2, 1, 0}, {1, 6, 1, 0}}
+	win("RegisterRawInputDevices", uintptr(unsafe.Pointer(&devices)), 2, unsafe.Sizeof(devices[0]))
+}
+
 func watchWindows(addr string) {
 	window := ui.window
 	dispatchUI := func(f func()) { dispatch(window, f) }
@@ -247,10 +255,7 @@ func watchWindows(addr string) {
 		},
 		offline: func() {
 			generation++
-			monitoring = false
-			armed = false
-			devices := [2]device{{1, 2, 1, 0}, {1, 6, 1, 0}}
-			win("RegisterRawInputDevices", uintptr(unsafe.Pointer(&devices)), 2, unsafe.Sizeof(devices[0]))
+			stopInputMonitor()
 			endDrag(false)
 			ui.Calibrating = false
 			ui.Plan = arrangement{}
@@ -421,6 +426,14 @@ func invoke(id int) {
 		}
 		ui.AllowWake = !ui.AllowWake
 		ui.rec.AllowWake = ui.AllowWake
+	case gameID:
+		if setGameMode(!ui.GameMode) != nil {
+			ui.Status = "无法保存游戏模式。"
+			break
+		}
+		ui.GameMode = !ui.GameMode
+	case gameListID:
+		manageGames()
 	case leftID, rightID, topID, bottomID:
 		if ui.Connected && !active && !ui.Receiving {
 			chooseSide(edgeSide(id - leftID + 1))
@@ -625,6 +638,9 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		default:
 		}
 		return 0
+	case wmGameChanged:
+		refreshGame()
+		return 0
 	case wmUI:
 		select {
 		case f := <-queue:
@@ -646,6 +662,7 @@ func panelProc(h, id, w, l uintptr) uintptr {
 			return 0
 		}
 		if w == linkTimer {
+			refreshGame()
 			if !active && connected != nil && ui.Connected && win("IsWindowVisible", ui.window) != 0 {
 				if label := linkSummary(); ui.Adapter != label {
 					ui.Adapter = label

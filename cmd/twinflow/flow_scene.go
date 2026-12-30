@@ -11,7 +11,7 @@ import (
 
 const (
 	panelWidth  = 600
-	panelHeight = 624
+	panelHeight = 666
 	primaryID   = 101 + iota
 	manualID
 	scanID
@@ -28,6 +28,8 @@ const (
 	saveSizeID
 	nicID
 	wakeID
+	gameID
+	gameListID
 )
 
 // Leave a margin above the taskbar on compact, high-scaling displays.
@@ -65,6 +67,7 @@ type panelState struct {
 	Adapter                                                              string
 	PhysicalOnly                                                         bool
 	AllowWake, PeerLocked                                                bool
+	GameMode                                                             bool
 	Plan                                                                 arrangement
 	Calibrating, InvalidSize                                             bool
 	Side                                                                 edgeSide
@@ -180,6 +183,9 @@ func layout(v panelState, dpi int) *scene {
 	status := "未连接"
 	fg, bg := p.sub, p.card
 	switch {
+	case v.Connected && v.Crossing == pausedGame:
+		status = "游戏中"
+		fg, bg = p.accent, p.soft
 	case v.Connected && v.PeerLocked:
 		status = "对方锁屏"
 		fg, bg = p.accent, p.soft
@@ -362,7 +368,9 @@ func layout(v panelState, dpi int) *scene {
 		c.action(primaryID, 441, 308, 114, 36, primary, !v.Blocked && (v.Manual || v.Waiting || v.Connected || v.IP != ""))
 	}
 	hint := v.Status
-	if v.Connected && v.PeerLocked {
+	if v.Connected && v.Crossing == pausedGame {
+		hint = "游戏模式已生效。穿屏和唤醒已暂停，切出游戏后自动恢复。"
+	} else if v.Connected && v.PeerLocked {
 		hint = "向相接边缘继续推鼠标可点亮对方屏幕。解锁后恢复共享。"
 		if v.Crossing != crossingEnabled {
 			hint = "对方已锁屏。恢复穿屏后可请求亮屏。"
@@ -376,15 +384,14 @@ func layout(v panelState, dpi int) *scene {
 		hint = "首次连接需在两端确认，之后打开应用即可自动重连。"
 	}
 	c.text(28, 370, 547, 30, hint, 13, 400, p.sub, false)
-	card(410, 144)
-	c.box(54, 438, 17, 20, 3, p.sub)
-	c.box(56, 440, 13, 16, 2, p.card)
-	c.box(58, 435, 9, 5, 2, p.sub)
-	c.box(60, 445, 14, 16, 2, p.card)
-	c.box(60, 445, 14, 16, 2, p.sub)
-	c.box(62, 447, 10, 12, 1, p.card)
-	c.text(96, 423, 300, 25, "双向剪贴板", 15, 550, p.ink, false)
-	c.text(96, 449, 353, 22, v.Clip.message(), 12, 400, p.sub, false)
+	card(410, 186)
+	c.box(54, 431, 17, 20, 3, p.sub)
+	c.box(56, 433, 13, 16, 2, p.card)
+	c.box(58, 428, 9, 5, 2, p.sub)
+	c.box(60, 438, 14, 16, 2, p.sub)
+	c.box(62, 440, 10, 12, 1, p.card)
+	c.text(96, 417, 300, 25, "双向剪贴板", 15, 550, p.ink, false)
+	c.text(96, 441, 365, 22, v.Clip.message(), 12, 400, p.sub, false)
 	choice := "关"
 	if v.Clip == clipWaiting {
 		choice = "…"
@@ -392,51 +399,69 @@ func layout(v panelState, dpi int) *scene {
 	if v.Clip.checked() {
 		choice = "开"
 	}
-	c.text(474, 433, 27, 28, choice, 13, 400, p.sub, true)
-	c.action(clipID, 505, 430, 52, 36, "双向剪贴板", v.Connected && v.Clip.clickable())
-	c.box(44, 482, 512, 1, 0, p.edge)
-	c.box(50, 507, 26, 18, 3, p.sub)
-	c.box(52, 509, 22, 14, 2, p.card)
-	c.box(62, 524, 2, 5, 0, p.sub)
-	c.box(56, 528, 14, 2, 1, p.sub)
-	c.text(96, 493, 350, 25, "允许对方唤醒本机", 15, 550, p.ink, false)
+	c.text(474, 427, 27, 28, choice, 13, 400, p.sub, true)
+	c.action(clipID, 505, 423, 52, 36, "双向剪贴板", v.Connected && v.Clip.clickable())
+	c.box(44, 472, 512, 1, 0, p.edge)
+	c.box(50, 492, 26, 18, 3, p.sub)
+	c.box(52, 494, 22, 14, 2, p.card)
+	c.box(62, 509, 2, 5, 0, p.sub)
+	c.box(56, 513, 14, 2, 1, p.sub)
+	c.text(96, 479, 350, 25, "允许对方唤醒本机", 15, 550, p.ink, false)
 	note := "锁屏后，对方推向相接边缘可点亮屏幕。电脑仍会正常睡眠。"
 	if !v.Trusted {
 		note = "配对后可允许对方在锁屏时点亮本机屏幕"
 	}
-	c.text(96, 519, 370, 22, note, 12, 400, p.sub, false)
+	c.text(96, 503, 370, 22, note, 12, 400, p.sub, false)
 	wake := "关"
 	if v.AllowWake {
 		wake = "开"
 	}
-	c.text(474, 503, 27, 28, wake, 13, 400, p.sub, true)
-	c.action(wakeID, 505, 500, 52, 36, "允许对方唤醒本机", v.Trusted && !v.Blocked && v.Pin == "")
-	c.box(26, 574, 40, 24, 5, p.edge)
-	c.box(27, 575, 38, 22, 4, p.card)
-	c.text(26, 574, 40, 24, "F12", 12, 600, p.ink, true)
-	c.text(75, 572, 135, 28, "立即返回本机", 13, 400, p.sub, false)
-	c.text(211, 572, 170, 28, "关闭窗口后在托盘运行", 12, 400, p.sub, true)
+	c.text(474, 489, 27, 28, wake, 13, 400, p.sub, true)
+	c.action(wakeID, 505, 485, 52, 36, "允许对方唤醒本机", v.Trusted && !v.Blocked && v.Pin == "")
+	c.box(44, 534, 512, 1, 0, p.edge)
+	c.box(49, 556, 28, 18, 8, p.sub)
+	c.box(51, 558, 24, 14, 6, p.card)
+	c.box(54, 564, 8, 2, 1, p.sub)
+	c.box(57, 561, 2, 8, 1, p.sub)
+	c.box(66, 565, 3, 3, 1.5, p.sub)
+	c.box(70, 561, 3, 3, 1.5, p.sub)
+	c.text(96, 541, 246, 25, "游戏模式", 15, 550, p.ink, false)
+	c.text(96, 565, 264, 22, "全屏游戏时暂停穿屏和唤醒，切出自动恢复", 12, 400, p.sub, false)
+	c.action(gameListID, 363, 548, 99, 34, "指定游戏…", !v.Receiving && v.Pin == "")
+	game := "关"
+	if v.GameMode {
+		game = "开"
+	}
+	c.text(474, 551, 27, 28, game, 13, 400, p.sub, true)
+	c.action(gameID, 505, 547, 52, 36, "游戏模式", v.Pin == "")
+	c.box(26, 616, 40, 24, 5, p.edge)
+	c.box(27, 617, 38, 22, 4, p.card)
+	c.text(26, 616, 40, 24, "F12", 12, 600, p.ink, true)
+	c.text(75, 614, 135, 28, "立即返回本机", 13, 400, p.sub, false)
+	c.text(211, 614, 170, 28, "关闭窗口后在托盘运行", 12, 400, p.sub, true)
 	if v.Trusted || v.Blocked {
-		c.action(forgetID, 470, 570, 106, 32, "取消配对", !v.Waiting)
+		c.action(forgetID, 470, 612, 106, 32, "取消配对", !v.Waiting)
 	} else {
-		c.text(385, 572, 188, 28, "本机  "+v.MyIP, 12, 400, p.sub, false)
+		c.text(385, 614, 188, 28, "本机  "+v.MyIP, 12, 400, p.sub, false)
 	}
 	return c
 }
 func button(v panelState, a action, dpi int, hot, down, focus bool) *scene {
 	p := colors(v.Dark)
 	base := p.card
-	if a.Y < 280 || a.Y > 554 {
+	if a.Y < 280 || a.Y > 596 {
 		base = p.bg
 	}
 	c := newScene(a.W, a.H, dpi, base)
 	w, h := float64(a.W), float64(a.H)
-	if a.ID == clipID || a.ID == nicID || a.ID == wakeID {
+	if a.ID == clipID || a.ID == nicID || a.ID == wakeID || a.ID == gameID {
 		checked := v.Clip.checked()
 		if a.ID == nicID {
 			checked = v.PhysicalOnly
 		} else if a.ID == wakeID {
 			checked = v.AllowWake
+		} else if a.ID == gameID {
+			checked = v.GameMode
 		}
 		color := p.sub
 		if checked {

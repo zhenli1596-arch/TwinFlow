@@ -14,6 +14,7 @@ import (
 
 func TestPanel(t *testing.T) {
 	views := map[string]panelState{
+		"game":   {PhysicalOnly: true, GameMode: true, Crossing: pausedGame, Adapter: "Wi-Fi", Plan: previewGroups(), Side: rightEdge, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipActive},
 		"locked": {PhysicalOnly: true, AllowWake: true, PeerLocked: true, Adapter: "有线 · 以太网 · 对方已锁屏", Plan: previewGroups(), Side: rightEdge, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipLocked},
 		"groups": {PhysicalOnly: true, Adapter: "有线 · 以太网", Plan: previewGroups(), Side: rightEdge, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipActive},
 		"nearby": {Name: "MacBook Pro", MyIP: "192.168.1.21", IP: "192.168.1.26", Count: 1},
@@ -48,7 +49,7 @@ func TestPanel(t *testing.T) {
 					c.Words = append(c.Words, word)
 				}
 			}
-			if !ids[primaryID] || !ids[clipID] || !ids[nicID] || !ids[wakeID] || ids[forgetID] != v.Trusted {
+			if !ids[primaryID] || !ids[clipID] || !ids[nicID] || !ids[wakeID] || !ids[gameID] || !ids[gameListID] || ids[forgetID] != v.Trusted {
 				t.Fatal(name, "missing control")
 			}
 			if root := os.Getenv("TWINFLOW_PREVIEW_DIR"); root != "" && dpi == 192 {

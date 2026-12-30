@@ -10,6 +10,53 @@
     if(linkItem)linkItem.title=linked?label:connectionState.stringValue;
 }
 - (void)menuDidClose:(NSMenu*)menu {linkItem=nil;}
+- (void)toggleGameMode:(id)sender {
+    BOOL on=sender==gameCheck?gameCheck.state==NSControlStateValueOn:!gameCheck.state;
+    if(!preview&&!macSetGameMode(on)){
+        gameCheck.state=macGameMode();
+        info.stringValue=@"无法保存游戏模式设置。";NSBeep();return;
+    }
+    gameCheck.state=on;
+}
+- (void)addGame:(id)sender {
+    if(preview||locked||asleep)return;
+    NSOpenPanel *picker=NSOpenPanel.openPanel;
+    picker.title=@"指定游戏";
+    picker.message=@"选择游戏本身的应用。开启游戏模式后，前台全屏和无边框全屏都会暂停穿屏。";
+    picker.prompt=@"添加";
+    picker.canChooseFiles=YES;picker.canChooseDirectories=NO;picker.allowsMultipleSelection=NO;
+    picker.allowedContentTypes=@[UTTypeApplicationBundle];
+    if([picker runModal]!=NSModalResponseOK||locked||asleep)return;
+    if(!macEditGame((char*)picker.URL.path.UTF8String,1)){
+        info.stringValue=@"无法添加游戏，请选择 .app 应用。";NSBeep();
+    }
+}
+- (void)removeGame:(NSMenuItem*)sender {
+    if(!preview&&!macEditGame((char*)[sender.representedObject UTF8String],0)){
+        info.stringValue=@"无法从名单移除游戏。";NSBeep();
+    }
+}
+- (NSMenu*)gamesMenu {
+    NSMenu *list=[NSMenu new];list.autoenablesItems=NO;
+    [list addItemWithTitle:@"添加游戏…" action:@selector(addGame:) keyEquivalent:@""].target=self;
+    NSArray *paths=@[@"/Applications/Example.app"];
+    if(!preview){
+        char *raw=macGames();
+        paths=[NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:raw length:strlen(raw)] options:0 error:nil];
+        free(raw);
+    }
+    [list addItem:NSMenuItem.separatorItem];
+    [list addItemWithTitle:paths.count?@"已指定的游戏":@"自动识别已知游戏，可手动补充" action:NULL keyEquivalent:@""].enabled=NO;
+    for(NSString *path in paths){
+        NSString *title=[@"移除 " stringByAppendingString:path.lastPathComponent.stringByDeletingPathExtension];
+        NSMenuItem *entry=[list addItemWithTitle:title action:@selector(removeGame:) keyEquivalent:@""];
+        entry.target=self;entry.representedObject=path;entry.toolTip=path;
+    }
+    return list;
+}
+- (void)manageGames:(NSButton*)sender {
+    [[self gamesMenu] popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,NSHeight(sender.bounds)) inView:sender];
+}
 - (void)menuNeedsUpdate:(NSMenu*)menu {
     [menu removeAllItems];
     menu.autoenablesItems=NO;
@@ -24,7 +71,7 @@
     add(menu,sharing?@"停止共享":@"开始共享",@selector(start:)).enabled=approve.hidden&&!locked&&!asleep;
     int mode=pauseModeForMenu();
     NSMenuItem *pause=add(menu,mode==1?@"恢复穿屏":mode==2?@"对方已暂停穿屏":@"暂停穿屏",@selector(pauseCrossing:));
-    pause.tag=mode==0;
+    pause.tag=mode==0||mode==3;
     pause.enabled=mode!=2;
     pause.toolTip=mode==2?@"请在对方电脑恢复穿屏。":@"两台电脑各用自己的键鼠，保持连接和剪贴板设置。";
     NSString *title=!cancelClip.hidden?@"取消剪贴板请求":clip.state?@"双向剪贴板":@"开启双向剪贴板…";
@@ -34,6 +81,10 @@
     NSMenuItem *wake=add(menu,@"允许对方唤醒本机",@selector(wakeMode:));
     wake.enabled=wakeCheck.enabled;wake.state=wakeCheck.state;
     wake.toolTip=wakeCheck.toolTip;
+    NSMenuItem *game=add(menu,@"游戏模式",@selector(toggleGameMode:));
+    game.state=gameCheck.state;game.enabled=!locked&&!asleep;
+    game.toolTip=gameCheck.toolTip;
+    add(menu,@"指定游戏",NULL).submenu=[self gamesMenu];
     add(menu,@"本地增强",@selector(toggle:)).state=toggle.state;
     [menu addItem:NSMenuItem.separatorItem];
     char *raw=preview?strdup("{\"Choices\":[[\"\",\"自动（有线优先）\"]],\"Interface\":\"\",\"MiB\":16}"):menuOptions();

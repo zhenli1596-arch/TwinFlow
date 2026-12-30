@@ -1,10 +1,10 @@
-# TwinFlow 0.14.0 正式版
+# TwinFlow 0.15.0 正式版
 
 [使用说明](macos/TwinFlow-使用说明.txt) · [构建与离线测试](#构建与离线测试)
 
 ## 获取和更新
 
-**两端都更新到 0.14.0** 后，可以让对方用鼠标点亮本机的锁屏界面。默认关闭，已有配对、屏幕排列和剪贴板选择会保留。
+**两端都更新到 0.15.0** 后，可以分别开启游戏模式。前台全屏游戏期间自动暂停双向穿屏和跨屏唤醒，切出游戏后自动恢复。已有配对、屏幕排列和剪贴板选择会保留。
 
 [GitHub Releases](https://github.com/zhenli1596-arch/TwinFlow/releases/latest) 提供已发布的版本。请确认两端版本支持双向控制。Mac 将 mac.zip 中的 TwinFlow.app 放入「应用程序」后打开，Windows 解压 TwinFlow-Windows.zip 后运行 TwinFlow.exe。请放在当前用户可写的位置。Mac 使用本地临时签名，Windows 程序未签名。
 
@@ -39,6 +39,16 @@
 在 Mac 菜单栏或 Windows 托盘右键菜单选「暂停穿屏」。正在进行的跨屏控制会结束，两台电脑保持连接，已开启的剪贴板继续同步。暂停设置会保留到下次启动。在发起暂停的电脑选「恢复穿屏」即可。若两端都单独暂停过，需分别恢复。
 
 旧版可以继续连接，只有升级后的接收端能识别本机接管。旧端无法显示对方的暂停状态，尝试越界时可能短暂切换后返回。屏幕重叠或未接壤时，还需调整排列才能穿屏。
+
+### 游戏模式
+
+在玩游戏的电脑上打开「游戏模式」。Mac 入口在「设备与屏幕」的共享选项和菜单栏，Windows 入口在主窗口和托盘右键菜单。开关默认关闭，两台电脑都要自动识别本机游戏时，分别打开即可。
+
+- 当识别出的游戏在前台占满主屏或任一副屏时，TwinFlow 会结束当前跨屏控制，释放远端按键和鼠标按钮，暂停双向穿屏及边缘唤醒，保留连接与原来的剪贴板设置。普通窗口和后台游戏不会触发。
+- 无边框全屏指游戏窗口隐藏标题栏和边框，铺满一块屏幕。TwinFlow 会检查窗口实际覆盖范围，同时参考应用的游戏类别、常见安装位置等线索。Windows 还会参考独占全屏状态。仅仅把网页或视频放到全屏通常不会触发。
+- 如果游戏没有被识别，点「指定游戏…」→「添加游戏…」，在 Mac 选择游戏本身的 `.app`，在 Windows 选择游戏运行时的 `.exe`。选择启动器通常无法匹配另一个游戏进程。加入名单后仍需在前台全屏才生效。游戏移动位置后请重新添加。
+- 在相同菜单里点「移除」只会删除手动匹配规则，不会删除游戏。自动识别仍然有效。游戏名单保存在本机，另一端只收到暂停或恢复信号。
+- 用 Alt+Tab 或 ⌘Tab 切到桌面上的其他应用、退出全屏或关闭游戏后会自动恢复。若双方都在游戏中，需要两边都切出。手动选择的「暂停穿屏」仍需手动恢复。
 
 ### 用另一台电脑的鼠标点亮锁屏
 
@@ -131,7 +141,7 @@ clang -std=c11 -Wall -Werror macos/test_motion.c -o /tmp/twinflow-test && /tmp/t
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --preview --layout-view > /tmp/twinflow-layout.png
 ```
 
-Mac 的 `--preview` 可加 `--linked-view`、`--groups-view`、`--pair-view`、`--mouse-view`、`--keys-view` 或 `--layout-view`，加 `--dark` 可检查深色外观，`--menu-test` 检查菜单和子菜单。在 `--linked-view` 下加 `--paused-view` 或 `--peer-paused-view` 可检查本机或对方暂停穿屏时的提示，`--wake-view` 和 `--locked-view` 分别模拟授权和对方锁屏。预览使用示例设备，检查侧栏切换和控件点击区域，将 PNG 写入标准输出。预览不会启动共享或更改设置。
+Mac 的 `--preview` 可加 `--linked-view`、`--groups-view`、`--pair-view`、`--mouse-view`、`--keys-view` 或 `--layout-view`，加 `--dark` 可检查深色外观，`--menu-test` 检查菜单和子菜单。在 `--linked-view` 下加 `--paused-view` 或 `--peer-paused-view` 可检查本机或对方暂停穿屏时的提示，`--wake-view` 和 `--locked-view` 分别模拟授权和对方锁屏，`--game-view` 模拟全屏游戏期间的提示。预览使用示例设备，检查侧栏切换和控件点击区域，将 PNG 写入标准输出。预览不会启动共享或更改设置。
 
 如需离线检查 Windows 布局，在 Mac 运行以下命令。输出使用示例设备，不访问真实键鼠。
 

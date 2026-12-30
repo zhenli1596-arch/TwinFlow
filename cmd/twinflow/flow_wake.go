@@ -53,6 +53,7 @@ func parkForWake() bool {
 	}
 	a.parked.Store(true)
 	l.quiesce()
+	l.stopGames()
 	err := l.stop()
 	connected = nil
 	a.offline()

@@ -3,14 +3,15 @@
 #import <Carbon/Carbon.h>
 
 static CFMachPortRef boundaryTap,sendTap;
-static BOOL cursorHidden,cursorDetached,sendSwap;
+static BOOL cursorHidden,cursorDetached,sendSwap,gameSuspended;
 static CGPoint cursorAnchor;
 static NSTimer *sendClock;
 static void sendingTick(double time);
 static int pauseModeForMenu(void){
     if(!preview)return macPauseMode();
     NSArray *args=NSProcessInfo.processInfo.arguments;
-    return [args containsObject:@"--paused-view"]?1:[args containsObject:@"--peer-paused-view"]?2:0;
+    return [args containsObject:@"--paused-view"]?1:[args containsObject:@"--peer-paused-view"]?2:
+        [args containsObject:@"--game-view"]?3:0;
 }
 static BOOL peerIsLocked(void){
     return preview?[NSProcessInfo.processInfo.arguments containsObject:@"--locked-view"]:macPeerLocked();
@@ -26,9 +27,10 @@ static void showDirection(void){
     if(paused)summary=paused==1?@"本机已暂停穿屏，可在菜单栏恢复。剪贴板不受影响。":@"对方已暂停穿屏，请在对方电脑恢复。剪贴板不受影响。";
     BOOL sleepingPeer=peerIsLocked();
     if(sleepingPeer)summary=paused?@"对方已锁屏。恢复穿屏后可请求亮屏。":@"向相接边缘继续推鼠标可点亮对方屏幕。解锁后恢复共享。";
+    if(paused==3)summary=@"游戏模式已生效。穿屏和唤醒已暂停，切出游戏后自动恢复。";
     info.stringValue=summary;
     refreshConnection();
-    statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":sleepingPeer?@" 对方已锁屏":(issue||paused)?@" 穿屏暂停":@"";
+    statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":paused==3?@" 游戏中":sleepingPeer?@" 对方已锁屏":(issue||paused)?@" 穿屏暂停":@"";
     statusItem.button.toolTip=summary;
     networkCheck.enabled=!sending&&!remote;
     layoutChoice.enabled=networkCheck.enabled&&!sleepingPeer;
@@ -200,7 +202,7 @@ static void observeLocalPointer(CGEventType t,CGEventRef e){
 }
 static CGEventRef onMotion(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void *ctx){
     if(t==kCGEventTapDisabledByTimeout||t==kCGEventTapDisabledByUserInput){
-        yieldControl();if(boundaryTap)CGEventTapEnable(boundaryTap,true);return e;
+        yieldControl();if(boundaryTap&&!gameSuspended)CGEventTapEnable(boundaryTap,true);return e;
     }
     if(!linked||(!remote&&t!=kCGEventMouseMoved)||ownEvent(e))return e;
     if(remote){observeLocalPointer(t,e);return e;}
@@ -240,7 +242,7 @@ void disconnectScreen(int id){
     if(session!=id)return;
     returnHome(32768,4);
     if(remote)resetRemote();
-    linked=NO;armed=0;
+    linked=NO;armed=0;gameSuspended=NO;
     adapterInfo.toolTip=nil;networkCheck.enabled=YES;
     discardTap(&boundaryTap);discardTap(&sendTap);
     statusItem.button.title=@"";

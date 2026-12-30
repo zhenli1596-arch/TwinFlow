@@ -60,6 +60,7 @@ func endLink() {
 	}
 	p := connected
 	p.cancel()
+	p.stopGames()
 	_ = p.stop()
 	connected = nil
 	network.offline()
@@ -482,7 +483,8 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 		if ctx.Err() != nil {
 			return
 		}
-		l.control = controlState{syncPause: support.pause, local: options().CrossingPaused}
+		opt := options()
+		l.control = controlState{syncPause: support.pause, local: opt.CrossingPaused}
 		connected = l
 		l.screen = a.online(rec, &l.duplex)
 		if l.screen == nil {
@@ -503,6 +505,7 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 			return
 		}
 		l.screen.placed(rec.Side)
+		l.configureGames(opt)
 	})
 	defer func() {
 		cancel()

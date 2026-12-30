@@ -4,6 +4,7 @@ package main
 
 import (
 	"image"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -233,7 +234,7 @@ func TestPauseSurvivesReconnect(t *testing.T) {
 	}
 	connect()
 	connected.announcePause()
-	if err := setCrossingPaused(false); err != nil || options() != opt || len(clip) != 0 || crossingMode() != crossingEnabled {
+	if err := setCrossingPaused(false); err != nil || !reflect.DeepEqual(options(), opt) || len(clip) != 0 || crossingMode() != crossingEnabled {
 		t.Fatal("resume damaged saved settings", err)
 	}
 	if len(packets) != 3 || packets[0] != (frame{crossingPause, 1}) || packets[1] != packets[0] || packets[2] != (frame{crossingPause}) {

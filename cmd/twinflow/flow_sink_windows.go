@@ -76,6 +76,13 @@ func (s *winScreen) placed(side edgeSide) {
 func (s *winScreen) inputReleased() bool { return inputReleased() }
 func (s *winScreen) pauseChanged() {
 	armed = false
+	// The foreground watcher needs no mouse/keyboard subscription.
+	if connected.control.game && monitoring {
+		stopInputMonitor()
+	} else if !connected.control.game && !monitoring && !register(false) {
+		connected.cancel()
+		return
+	}
 	ui.Crossing = connected.control.mode()
 	ui.PeerLocked = connected.wake.peerLocked
 	if ui.PeerLocked {
@@ -83,7 +90,9 @@ func (s *winScreen) pauseChanged() {
 		ui.Calibrating = false
 		ui.Plan = connected.arrangement
 		ui.Adapter = linkSummary()
-		win("KillTimer", ui.window, linkTimer)
+		if connected.watch.probe == nil {
+			win("KillTimer", ui.window, linkTimer)
+		}
 	}
 	queuePanelRefresh()
 }

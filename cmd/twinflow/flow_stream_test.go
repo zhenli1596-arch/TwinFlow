@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -80,7 +81,7 @@ func TestPhysicalChoice(t *testing.T) {
 		t.Fatal("unsafe defaults")
 	}
 	opt := localOptions{Interface: "eth", Folders: true, MiB: 64, CrossingPaused: true}
-	if saveOptions(opt) != nil || options() != opt {
+	if saveOptions(opt) != nil || !reflect.DeepEqual(options(), opt) {
 		t.Fatal("options lost")
 	}
 }
