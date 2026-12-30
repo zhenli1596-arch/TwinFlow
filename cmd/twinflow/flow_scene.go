@@ -80,17 +80,29 @@ type panelState struct {
 	Count                                                                int
 }
 type scene struct {
-	W, H    int
-	Ratio   float64
-	Pixels  []uint32
-	Words   []caption
-	Buttons []action
+	W, H                  int
+	Ratio                 float64
+	Pixels                []uint32
+	Words                 []caption
+	Buttons               []action
+	adapterWord, clipWord int
 }
 
 func newScene(w, h, dpi int, base uint32) *scene {
+	return new(scene).reset(w, h, dpi, base)
+}
+
+// Rendering runs on the same thread as input. Reuse the panel's backing
+// storage when only its contents change (e.g. dragging a monitor).
+func (c *scene) reset(w, h, dpi int, base uint32) *scene {
 	w = (w*dpi + 48) / 96
 	h = (h*dpi + 48) / 96
-	c := &scene{W: w, H: h, Ratio: float64(dpi) / 96, Pixels: make([]uint32, w*h)}
+	c.W, c.H, c.Ratio = w, h, float64(dpi)/96
+	c.adapterWord, c.clipWord = -1, -1
+	c.Words, c.Buttons = c.Words[:0], c.Buttons[:0]
+	if len(c.Pixels) != w*h {
+		c.Pixels = make([]uint32, w*h)
+	}
 	for i := range c.Pixels {
 		c.Pixels[i] = base
 	}
@@ -111,21 +123,37 @@ func mix(a, b uint32, t float64) uint32 {
 	return v
 }
 func (c *scene) box(x, y, w, h, r float64, color uint32) {
-	c.surface(x, y, w, h, r, func(u, v float64) uint32 { return color })
+	c.surface(x, y, w, h, r, color, nil)
 }
-func (c *scene) surface(x, y, w, h, r float64, shade func(float64, float64) uint32) {
+func (c *scene) surface(x, y, w, h, r float64, solid uint32, shade func(float64, float64) uint32) {
 	s := c.Ratio
+	x0, x1 := max(0, int(x*s)), min(c.W, int(math.Ceil((x+w)*s)))
+	if x0 >= x1 {
+		return
+	}
 	for j := max(0, int(y*s)); j < min(c.H, int(math.Ceil((y+h)*s))); j++ {
 		v := (float64(j)+.5)/s - y
-		for i := max(0, int(x*s)); i < min(c.W, int(math.Ceil((x+w)*s))); i++ {
+		dy := max(0, r-min(v, h-v))
+		if shade == nil && dy == 0 {
+			row := c.Pixels[j*c.W+x0 : j*c.W+x1]
+			for i := range row {
+				row[i] = solid
+			}
+			continue
+		}
+		for i := x0; i < x1; i++ {
 			u := (float64(i)+.5)/s - x
-			dx, dy := max(0, r-min(u, w-u)), max(0, r-min(v, h-v))
+			dx := max(0, r-min(u, w-u))
 			alpha := 1.
 			if dx > 0 && dy > 0 {
 				alpha = .5 + (r-math.Sqrt(dx*dx+dy*dy))*s
 			}
 			k := i + j*c.W
-			c.Pixels[k] = mix(c.Pixels[k], shade(u/w, v/h), alpha)
+			color := solid
+			if shade != nil {
+				color = shade(u/w, v/h)
+			}
+			c.Pixels[k] = mix(c.Pixels[k], color, alpha)
 		}
 	}
 }
@@ -175,8 +203,11 @@ func (c *scene) calibrationControls(v panelState, p appearance) {
 }
 
 func layout(v panelState, dpi int) *scene {
+	return new(scene).layout(v, dpi)
+}
+func (c *scene) layout(v panelState, dpi int) *scene {
 	p := colors(v.Dark)
-	c := newScene(panelWidth, panelHeight, dpi, p.bg)
+	c.reset(panelWidth, panelHeight, dpi, p.bg)
 	c.text(26, 17, 245, 38, "跨屏键鼠", 26, 650, p.ink, false)
 	c.text(288, 18, 123, 36, "仅用实体网卡", 14, 500, p.ink, true)
 	c.action(nicID, 410, 18, 52, 36, "仅用实体网卡", !v.Receiving && !v.Calibrating && !v.Waiting && v.Pin == "")
@@ -213,7 +244,7 @@ func layout(v panelState, dpi int) *scene {
 		c.box(25, y+1, 550, h-2, 9, p.card)
 	}
 	card(70, 165)
-	c.surface(25, 71, 550, 163, 9, func(u, v float64) uint32 {
+	c.surface(25, 71, 550, 163, 9, 0, func(u, v float64) uint32 {
 		return mix(p.card, p.soft, (1-v)*(.25+.65*math.Abs(u*2-1)))
 	})
 	plan := v.Plan
@@ -307,6 +338,7 @@ func layout(v panelState, dpi int) *scene {
 		subhead = "请在两台电脑上核对数字"
 	}
 	if v.Connected && v.Adapter != "" {
+		c.adapterWord = len(c.Words)
 		c.text(184, 246, 390, 35, "本机网卡   "+v.Adapter, 13, 400, p.sub, false)
 	}
 	c.text(26, 246, 320, 35, subhead, 15, 600, p.ink, false)
@@ -391,6 +423,7 @@ func layout(v panelState, dpi int) *scene {
 	c.box(60, 438, 14, 16, 2, p.sub)
 	c.box(62, 440, 10, 12, 1, p.card)
 	c.text(96, 417, 300, 25, "双向剪贴板", 15, 550, p.ink, false)
+	c.clipWord = len(c.Words)
 	c.text(96, 441, 365, 22, v.Clip.message(), 12, 400, p.sub, false)
 	choice := "关"
 	if v.Clip == clipWaiting {

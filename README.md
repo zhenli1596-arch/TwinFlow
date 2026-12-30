@@ -1,10 +1,10 @@
-# TwinFlow 0.15.0 正式版
+# TwinFlow 0.16.0 正式版
 
 [使用说明](macos/TwinFlow-使用说明.txt) · [构建与离线测试](#构建与离线测试)
 
 ## 获取和更新
 
-**两端都更新到 0.15.0** 后，可以分别开启游戏模式。前台全屏游戏期间自动暂停双向穿屏和跨屏唤醒，切出游戏后自动恢复。已有配对、屏幕排列和剪贴板选择会保留。
+**建议两端都更新到 0.16.0**。本版减少后台唤醒和网络积压，改进连续拖动、滚轮滑行以及截图和文件夹同步。已有配对、屏幕排列、游戏模式和剪贴板选择会保留。与旧版本相连时自动沿用原来的心跳方式。
 
 [GitHub Releases](https://github.com/zhenli1596-arch/TwinFlow/releases/latest) 提供已发布的版本。请确认两端版本支持双向控制。Mac 将 mac.zip 中的 TwinFlow.app 放入「应用程序」后打开，Windows 解压 TwinFlow-Windows.zip 后运行 TwinFlow.exe。请放在当前用户可写的位置。Mac 使用本地临时签名，Windows 程序未签名。
 
@@ -70,7 +70,11 @@ Mac 菜单栏可开始或停止共享、切换双向剪贴板和本地增强。W
 
 ### 本机网卡
 
-两端均为 0.11.0 或更高版本时，窗口的网卡行和 Mac 菜单栏菜单显示连接的往返时间。Windows 托盘右键菜单在打开时显示当前值。测量包含排队时间，不代表鼠标到屏幕的总延迟。遇到积压时，收发队列合并相邻的普通指针位置。按键、滚轮、拖动与穿屏保留顺序。Mac 的滚动和按键连发计时器按需运行。
+两端均为 0.11.0 或更高版本时，窗口的网卡行和 Mac 菜单栏菜单显示连接的往返时间。Windows 托盘右键菜单在打开时显示当前值。测量包含排队时间，不代表鼠标到屏幕的总延迟。两端均为 0.16.0 或更高版本时，由一端每 750 毫秒发起测量，另一端随下一次请求获得上一次的读数，空闲心跳消息减半。
+
+单条输入立即发送。积压时单次最多合并写入 32 条已排队的消息，不额外等待。收发队列只合并相邻的普通指针位置，按键、滚轮、拖动与穿屏保留顺序。跨屏后静止半秒且没有按住按键或鼠标按钮时，控制状态检查从每 50 毫秒一次改为每 250 毫秒一次，新输入仍由系统事件立即触发。
+
+双向剪贴板已开启时，Mac 活跃期间每 200 毫秒检查一次剪贴板版本。检测到约 30 秒没有输入后，检查间隔放宽到 600 毫秒。穿屏、返回或收到远端复制和剪切快捷键时，约 15 毫秒后提前检查。仅在检测到内容变化时读取数据。Windows 优先响应系统通知。暂停穿屏不会关闭已启用的剪贴板。
 
 在 Mac 菜单栏或 Windows 托盘右键菜单选择「连接网卡」。自动模式在发起连接时优先尝试同网段的有线接口。指定某张实体网卡后只用该网卡，拔掉后等待恢复。要允许其他网卡，请切回自动。连接后，窗口显示当前连接所用的本机网卡。两端各自保存「仅用实体网卡」，默认开启。开启时只使用系统识别的实体以太网和 Wi-Fi，排除 VPN、虚拟网卡和无法确认类型的接口。发现、配对、键鼠和剪贴板遵循同一设置。没有可用接口时等待重连。关闭可允许其他具备广播能力的局域网接口，仍限同一私人 IPv4 子网。切换时会重新连接，不改变系统路由或 GitHub 更新的联网方式。
 
@@ -134,11 +138,18 @@ sh macos/package-flow.sh
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --clipboard-test
 go test -race -tags flow ./cmd/... ./internal/...
 TWINFLOW_TEST_IDLE=120s go test -race -tags flow -count=1 -run '^TestIdleSession$' ./cmd/twinflow
+TWINFLOW_TEST_SHARED_IDLE=2m go test -tags flow -count=1 -run '^TestSharedIdleSession$' -v ./cmd/twinflow
 go vet -tags flow ./cmd/... ./internal/...
 GOOS=windows GOARCH=amd64 go vet -tags flow ./cmd/... ./internal/...
 clang -std=c11 -Wall -Werror macos/test_motion.c -o /tmp/twinflow-test && /tmp/twinflow-test
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --preview > /tmp/twinflow-preview.png
 ./dist/TwinFlow/TwinFlow.app/Contents/MacOS/TwinFlow --preview --layout-view > /tmp/twinflow-layout.png
+```
+
+单独测量指针处理、加密传输、窗口绘制和剪贴板转换，可运行以下基准。输入使用模拟数据，文件放在测试临时目录。拖动测试预先排入 32 条消息，单条移动测试不预排。结果仅反映对应代码的开销，真实延迟和功耗还受系统调度、显示器和网络影响。
+
+```sh
+go test -tags flow -run '^$' -bench 'Benchmark(Pointer|ControlTLS|Panel|Screenshot|PackFolder)$' -benchmem -count=5 ./cmd/twinflow ./internal/clipboard
 ```
 
 Mac 的 `--preview` 可加 `--linked-view`、`--groups-view`、`--pair-view`、`--mouse-view`、`--keys-view` 或 `--layout-view`，加 `--dark` 可检查深色外观，`--menu-test` 检查菜单和子菜单。在 `--linked-view` 下加 `--paused-view` 或 `--peer-paused-view` 可检查本机或对方暂停穿屏时的提示，`--wake-view` 和 `--locked-view` 分别模拟授权和对方锁屏，`--game-view` 模拟全屏游戏期间的提示。预览使用示例设备，检查侧栏切换和控件点击区域，将 PNG 写入标准输出。预览不会启动共享或更改设置。

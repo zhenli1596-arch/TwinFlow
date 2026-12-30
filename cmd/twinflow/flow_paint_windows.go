@@ -7,11 +7,11 @@ import (
 	"unsafe"
 )
 
-var gdi32 = syscall.NewLazyDLL("gdi32.dll")
+var gdi32 = winLibrary{LazyDLL: syscall.NewLazyDLL("gdi32.dll")}
 
 //go:uintptrescapes
 func gdi(name string, args ...uintptr) uintptr {
-	v, _, _ := gdi32.NewProc(name).Call(args...)
+	v, _, _ := gdi32.proc(name).Call(args...)
 	return v
 }
 func colorRef(rgb uint32) uintptr { return uintptr((rgb&255)<<16 | rgb&0xff00 | rgb>>16) }
@@ -93,8 +93,23 @@ func invalid(h uintptr) {
 	}
 }
 func redraw() {
+	ui.refreshQueued = false
 	syncTray()
-	ui.panel = layout(ui.panelState, ui.dpi)
+	if ui.panel != nil && win("IsWindowVisible", ui.window) == 0 {
+		ui.panelDirty = true
+		return
+	}
+	renderPanel()
+}
+
+// Keep the tray live while the settings window is hidden. Rebuild once
+// when the window is shown, including when opened by a second launch.
+func renderPanel() {
+	ui.panelDirty, ui.planDirty = false, false
+	if ui.panel == nil {
+		ui.panel = new(scene)
+	}
+	ui.panel.layout(ui.panelState, ui.dpi)
 	shown := map[int]bool{}
 	for _, a := range ui.panel.Buttons {
 		shown[a.ID] = true
@@ -135,4 +150,24 @@ func redraw() {
 		}
 	}
 	invalid(ui.window)
+}
+
+// Latency and transfer progress are text-only changes. Do not rearrange
+// every control or rasterize the panel again on the input thread.
+func updateCaption(i int, text string) {
+	if ui.panelDirty || win("IsWindowVisible", ui.window) == 0 {
+		ui.panelDirty = true
+		return
+	}
+	if i < 0 || i >= len(ui.panel.Words) {
+		redraw()
+		return
+	}
+	word := &ui.panel.Words[i]
+	if word.Text == text {
+		return
+	}
+	word.Text = text
+	dirty := rect{int32(scale(word.X)), int32(scale(word.Y)), int32(scale(word.X + word.W)), int32(scale(word.Y + word.H))}
+	win("InvalidateRect", ui.window, uintptr(unsafe.Pointer(&dirty)), 0)
 }

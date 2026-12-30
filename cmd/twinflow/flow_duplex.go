@@ -392,7 +392,8 @@ func (d *duplex) incomingFrame(p frame) error {
 		}
 		switch p[0] {
 		case keyboard:
-			return d.screen.report(true, p[1:])
+			report := [8]byte(p[1:])
+			return d.screen.report(true, report[:])
 		case preciseScroll:
 			return d.screen.scrollPixels(int16(le.Uint16(p[1:])), int16(le.Uint16(p[3:])))
 		case pointerAt:
@@ -411,7 +412,8 @@ func (d *duplex) incomingFrame(p frame) error {
 					return d.giveBack(pos)
 				}
 			}
-			return d.screen.report(false, p[1:8])
+			report := [7]byte(p[1:])
+			return d.screen.report(false, report[:])
 		}
 	}
 	return errors.New("无法识别的双向控制消息")

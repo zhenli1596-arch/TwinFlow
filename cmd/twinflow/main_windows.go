@@ -4,14 +4,38 @@ import (
 	"fmt"
 	"net"
 	"runtime"
+	"sync"
 	"syscall"
 	"unsafe"
 )
 
-var user = syscall.NewLazyDLL("user32.dll")
+// Keep the lazy procedures themselves, not just the DLL. Calling NewProc
+// for each message would resolve the same Windows symbol over and over.
+type winLibrary struct {
+	*syscall.LazyDLL
+	procedures sync.Map
+}
+
+func (lib *winLibrary) proc(name string) *syscall.LazyProc {
+	if p, ok := lib.procedures.Load(name); ok {
+		return p.(*syscall.LazyProc)
+	}
+	p, _ := lib.procedures.LoadOrStore(name, lib.NewProc(name))
+	return p.(*syscall.LazyProc)
+}
+
+var (
+	user            = winLibrary{LazyDLL: syscall.NewLazyDLL("user32.dll")}
+	getRawInputData = user.proc("GetRawInputData")
+	getCursorPos    = user.proc("GetCursorPos")
+	asyncKeyState   = user.proc("GetAsyncKeyState")
+	getMessage      = user.proc("GetMessageW")
+	dispatchMessage = user.proc("DispatchMessageW")
+	defWindowProc   = user.proc("DefWindowProcW")
+)
 
 //go:uintptrescapes
-func win(name string, a ...uintptr) uintptr { r, _, _ := user.NewProc(name).Call(a...); return r }
+func win(name string, a ...uintptr) uintptr { r, _, _ := user.proc(name).Call(a...); return r }
 
 type point struct{ x, y int32 }
 type rect struct{ l, t, r, b int32 }
@@ -62,11 +86,11 @@ type remoteRoute struct {
 	valid     func() bool
 	paint     func()
 	panelKeys func() bool
-	rawKey    func(data []byte)
+	rawKey    func(data [16]byte)
 	side      func() edgeSide
 	anchor    func() (int, int, bool)
 	blocked   func(dx, dy int, flags uint16, extra uint32) bool
-	cross     func(*bool, int, int, int, int, int, int) (int, bool)
+	cross     func(*bool, int, int, int, int) (int, bool)
 	send      func(frame)
 }
 
@@ -99,6 +123,10 @@ func register(remote bool) bool {
 }
 func post(f frame) {
 	if route != nil {
+		if f[0] != leave && state.resumeWatch() && win("SetTimer", hwnd, heldTimer, heldInterval, 0) == 0 {
+			win("PostMessageW", hwnd, wmEndControl, 0, generation)
+			return
+		}
 		route.send(f)
 		return
 	}
@@ -167,8 +195,9 @@ func restorePoint(x, row int) {
 }
 func inputReleased() bool {
 	// Avoid carrying held local keys/buttons over the boundary.
+	keyState := asyncKeyState.Addr()
 	for k := 1; k < 256; k++ {
-		if win("GetAsyncKeyState", uintptr(k))&0x8000 != 0 {
+		if st, _, _ := syscall.SyscallN(keyState, uintptr(k)); st&0x8000 != 0 {
 			return false
 		}
 	}
@@ -213,7 +242,7 @@ func take(row int32) {
 		restore(y)
 		return
 	}
-	if route != nil && (!route.valid() || win("SetTimer", hwnd, heldTimer, 50, 0) == 0) {
+	if route != nil && (!route.valid() || win("SetTimer", hwnd, heldTimer, heldInterval, 0) == 0) {
 		restore(y)
 		return
 	}
@@ -225,10 +254,13 @@ func take(row int32) {
 	}
 }
 func raw(handle uintptr) {
+	if !monitoring {
+		return
+	}
 	var b [128]byte
 	size := uint32(len(b))
-	n := win("GetRawInputData", handle, 0x10000003, uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&size)), 24)
-	if !monitoring || n > 128 || n < 40 {
+	n, _, _ := syscall.SyscallN(getRawInputData.Addr(), handle, 0x10000003, uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&size)), 24)
+	if n > 128 || n < 40 {
 		return
 	}
 	d := b[24:]
@@ -239,7 +271,7 @@ func raw(handle uintptr) {
 		if route != nil {
 			// Require foreground physical input from a keyboard device.
 			if route.panelKeys() && le.Uint64(b[8:]) != 0 && b[16] == 0 {
-				route.rawKey(d)
+				route.rawKey([16]byte(d))
 			}
 			return
 		}
@@ -260,14 +292,20 @@ func raw(handle uintptr) {
 		if route != nil && route.blocked(x, y, le.Uint16(d[4:]), le.Uint32(d[20:])) {
 			return
 		}
+		if x == 0 && y == 0 {
+			return
+		}
 		var pt point
-		if win("GetCursorPos", uintptr(unsafe.Pointer(&pt))) != 0 {
-			w, h := monitorSize()
-			cross := neighbour().crossing
+		if got, _, _ := syscall.SyscallN(getCursorPos.Addr(), uintptr(unsafe.Pointer(&pt))); got != 0 {
+			var along int
+			var ok bool
 			if route != nil {
-				cross = route.cross
+				along, ok = route.cross(&armed, int(pt.x), int(pt.y), x, y)
+			} else {
+				w, h := monitorSize()
+				along, ok = neighbour().crossing(&armed, int(pt.x), int(pt.y), x, y, w, h)
 			}
-			if along, ok := cross(&armed, int(pt.x), int(pt.y), x, y, w, h); ok {
+			if ok {
 				take(int32(along))
 			}
 		}
@@ -324,7 +362,11 @@ func callback(h, id, w, l uintptr) uintptr {
 				returnLocal()
 				return 0
 			}
-			if p := state.keyboardReport(); p[3] >= 4 {
+			if state.slowWatch() {
+				if win("SetTimer", hwnd, heldTimer, restInterval, 0) == 0 {
+					returnLocal()
+				}
+			} else if p := state.keyboardReport(); p[3] >= 4 {
 				post(p)
 			}
 		}
@@ -357,7 +399,8 @@ func callback(h, id, w, l uintptr) uintptr {
 			return 1
 		}
 	}
-	return win("DefWindowProcW", h, id, w, l)
+	result, _, _ := syscall.SyscallN(defWindowProc.Addr(), h, id, w, l)
+	return result
 }
 func pump(c net.Conn, h, gen uintptr) {
 	defer win("PostMessageW", h, wmLost, 0, gen)

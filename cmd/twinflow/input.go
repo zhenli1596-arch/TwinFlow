@@ -1,5 +1,7 @@
 package main
 
+import "math/bits"
+
 // Physical PC set-1 scan codes to USB HID Keyboard/Keypad usage IDs.
 // Text composition and keyboard layout stay on the receiving OS.
 var normal = [128]byte{
@@ -13,9 +15,33 @@ var normal = [128]byte{
 var extended = [128]byte{28: 88, 29: 228, 53: 84, 55: 70, 56: 230, 71: 74, 72: 82, 73: 75, 75: 80, 77: 79, 79: 77, 80: 81, 81: 78, 82: 73, 83: 76, 91: 227, 92: 231, 93: 101}
 
 type inputs struct {
-	keys          [116]bool
+	keys          [2]uint64
 	mods, buttons byte
 	wheel, pan    int
+	quietTicks    uint8
+}
+
+const (
+	heldInterval = 50 // milliseconds
+	restInterval = 250
+	quietAfter   = 500 / heldInterval
+)
+
+// The handoff watchdog also confirms held keys. Slow it only when no
+// button, modifier or ordinary key is down and the stream has been still
+// for half a second. Native input itself is never driven by this clock.
+func (i *inputs) slowWatch() bool {
+	if i.quietTicks == quietAfter || i.mods != 0 || i.buttons != 0 || i.keys != [2]uint64{} {
+		return false
+	}
+	i.quietTicks++
+	return i.quietTicks == quietAfter
+}
+
+func (i *inputs) resumeWatch() bool {
+	slow := i.quietTicks == quietAfter
+	i.quietTicks = 0
+	return slow
 }
 
 func (i *inputs) key(code, flags uint16) (frame, bool) {
@@ -30,7 +56,7 @@ func (i *inputs) key(code, flags uint16) (frame, bool) {
 }
 
 func (i *inputs) usage(k byte, down bool) (frame, bool) {
-	if k < 4 || (k >= byte(len(i.keys)) && k < 224) || k > 231 {
+	if k < 4 || (k >= 116 && k < 224) || k > 231 {
 		return frame{}, false
 	}
 	if k >= 224 {
@@ -41,7 +67,12 @@ func (i *inputs) usage(k byte, down bool) (frame, bool) {
 			i.mods &^= m
 		}
 	} else {
-		i.keys[k] = down
+		mask := uint64(1) << (k & 63)
+		if down {
+			i.keys[k/64] |= mask
+		} else {
+			i.keys[k/64] &^= mask
+		}
 	}
 	return i.keyboardReport(), true
 }
@@ -49,19 +80,21 @@ func (i *inputs) usage(k byte, down bool) (frame, bool) {
 func (i *inputs) keyboardReport() frame {
 	p := frame{keyboard, i.mods, 0}
 	n := 3
-	for k, on := range i.keys {
-		if on {
+	// Emit only held usages in HID order. Keep all bits on rollover so
+	// releasing the seventh key can restore the correct report.
+	for index, held := range i.keys {
+		for ; held != 0; held &= held - 1 {
 			if n >= len(p) {
 				return frame{keyboard, i.mods, 0, 1, 1, 1, 1, 1, 1}
 			}
-			p[n] = byte(k)
+			p[n] = byte(index*64 + bits.TrailingZeros64(held))
 			n++
 		}
 	}
 	return p
 }
 func (i *inputs) move(x, y int, flags uint16, delta int) frame {
-	for b := 0; b < 5; b++ {
+	for b := 0; flags != 0 && b < 5; b++ {
 		if flags&(1<<(2*b)) != 0 {
 			i.buttons |= 1 << b
 		}
@@ -75,14 +108,16 @@ func (i *inputs) move(x, y int, flags uint16, delta int) frame {
 	if flags&0x800 != 0 {
 		i.pan += delta
 	}
-	w, h := min(127, max(-127, i.wheel/120)), min(127, max(-127, i.pan/120))
-	i.wheel -= 120 * w
-	i.pan -= 120 * h
 	p := frame{mouse, i.buttons}
 	le.PutUint16(p[2:], uint16(min(32767, max(-32767, x))))
 	le.PutUint16(p[4:], uint16(min(32767, max(-32767, y))))
-	p[6] = byte(w)
-	p[7] = byte(h)
+	if i.wheel != 0 || i.pan != 0 {
+		w, h := min(127, max(-127, i.wheel/120)), min(127, max(-127, i.pan/120))
+		i.wheel -= 120 * w
+		i.pan -= 120 * h
+		p[6] = byte(w)
+		p[7] = byte(h)
+	}
 	return p
 }
 

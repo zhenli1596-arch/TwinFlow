@@ -13,16 +13,45 @@ const MaxBatch = 64 << 20
 const maxEntries = 1024
 const dirMark = 0xffffffff
 
+// Plan the exact wire size before reading file contents. Growing a slice
+// one file at a time can copy an entire large directory several times.
+type batchEntry struct {
+	root      *os.Root
+	rel, wire string
+	info      os.FileInfo
+}
+
+func (e batchEntry) open() *os.File {
+	// A file may have been replaced by a symlink during the directory
+	// walk. Reject it even if the link resolves to the original inode.
+	if !e.info.IsDir() {
+		current, err := e.root.Lstat(e.rel)
+		if err != nil || !current.Mode().IsRegular() || !os.SameFile(current, e.info) {
+			return nil
+		}
+	}
+	f, err := e.root.Open(e.rel)
+	if err != nil {
+		return nil
+	}
+	meta, err := f.Stat()
+	if err != nil || !os.SameFile(meta, e.info) || meta.Size() != e.info.Size() ||
+		meta.Mode().Type() != e.info.Mode().Type() {
+		f.Close()
+		return nil
+	}
+	return f
+}
+
 func PackBatch(paths []string, limit int, folders bool) []byte {
 	if len(paths) == 0 || len(paths) > MaxFiles || limit < 3 || limit > MaxBatch {
 		return nil
 	}
-	var out = []byte{0, 0, 0}
-	count := 0
+	total := 3
+	plan := make([]batchEntry, 0, len(paths))
 	var walk func(*os.Root, string, string) bool
 	walk = func(root *os.Root, rel, wire string) bool {
-		count++
-		if count > maxEntries || len(wire) > 2048 || strings.Count(wire, "/") >= 32 || !safeLeaf(filepath.Base(rel)) {
+		if len(plan) >= maxEntries || len(wire) > 2048 || strings.Count(wire, "/") >= 32 || !safeLeaf(filepath.Base(rel)) {
 			return false
 		}
 		st, err := root.Lstat(rel)
@@ -33,24 +62,20 @@ func PackBatch(paths []string, limit int, folders bool) []byte {
 		if st.IsDir() {
 			size = 0
 		}
-		if size < 0 || size > int64(limit-len(out)-6-len(wire)) {
+		if size < 0 || size > int64(limit-total-6-len(wire)) {
 			return false
 		}
-		file, err := root.Open(rel)
-		if err != nil {
-			return false
-		}
-		defer file.Close()
-		meta, err := file.Stat()
-		if err != nil || !os.SameFile(meta, st) || meta.Size() != st.Size() {
-			return false
-		}
-		out = le.AppendUint16(out, uint16(len(wire)))
+		total += 6 + len(wire) + int(size)
+		current := batchEntry{root, rel, wire, st}
+		plan = append(plan, current)
 		if st.IsDir() {
-			out = le.AppendUint32(out, dirMark)
-			out = append(out, wire...)
+			file := current.open()
+			if file == nil {
+				return false
+			}
 			entries, e := file.ReadDir(maxEntries + 1)
-			if (e != nil && e != io.EOF) || len(entries) > maxEntries-count {
+			file.Close()
+			if (e != nil && e != io.EOF) || len(entries) > maxEntries-len(plan) {
 				return false
 			}
 			for _, entry := range entries {
@@ -62,14 +87,8 @@ func PackBatch(paths []string, limit int, folders bool) []byte {
 					return false
 				}
 			}
-			return true
 		}
-		out = le.AppendUint32(out, uint32(size))
-		out = append(out, wire...)
-		start := len(out)
-		out = append(out, make([]byte, int(size))...)
-		_, err = io.ReadFull(file, out[start:])
-		return err == nil
+		return true
 	}
 	for _, p := range paths {
 		if !filepath.IsAbs(p) || strings.HasPrefix(p, "\\\\") || strings.HasPrefix(p, "//") {
@@ -84,13 +103,36 @@ func PackBatch(paths []string, limit int, folders bool) []byte {
 		if e != nil {
 			return nil
 		}
-		ok := walk(root, name, name)
-		root.Close()
-		if !ok {
+		defer root.Close() // at most MaxFiles roots; keep each selection anchored
+		if !walk(root, name, name) {
 			return nil
 		}
 	}
-	le.PutUint16(out[1:], uint16(count))
+	out := make([]byte, 3, total)
+	le.PutUint16(out[1:], uint16(len(plan)))
+	for _, entry := range plan {
+		out = le.AppendUint16(out, uint16(len(entry.wire)))
+		if entry.info.IsDir() {
+			out = le.AppendUint32(out, dirMark)
+			out = append(out, entry.wire...)
+			continue
+		}
+		// Recheck identity and size on the open handle, after planning.
+		file := entry.open()
+		if file == nil {
+			return nil
+		}
+		size := int(entry.info.Size())
+		out = le.AppendUint32(out, uint32(size))
+		out = append(out, entry.wire...)
+		start := len(out)
+		out = out[:start+size]
+		_, err := io.ReadFull(file, out[start:])
+		file.Close()
+		if err != nil {
+			return nil
+		}
+	}
 	if !ValidFiles(out) {
 		return nil
 	}

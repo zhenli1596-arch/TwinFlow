@@ -11,6 +11,9 @@ import (
 
 var ifEntry = syscall.NewLazyDLL("iphlpapi.dll").NewProc("GetIfEntry2")
 
+// GetIfEntry2 queries just the selected hardware device.
+func adapterChanges() (<-chan struct{}, func()) { return nil, func() {} }
+
 func adapterKind(it net.Interface) string {
 	// MIB_IF_ROW2 through InterfaceAndOperStatusFlags. A TAP or Hyper-V
 	// adapter can report Ethernet; also require the OS hardware flag.

@@ -200,6 +200,8 @@ func (s clipState) fromPeer(m clipMode) clipState {
 
 type clipDevice struct {
 	extended bool
+	changes  <-chan struct{}
+	idle     func() bool
 	version  func() int64
 	read     func() (byte, []byte)
 	write    func(byte, []byte) bool
@@ -216,7 +218,7 @@ func pairedClipboard(ctx context.Context, c net.Conn, server bool, key []byte, b
 	if dir, e := clipboard.FileCache(); e == nil {
 		clipboard.CleanBatches(dir, time.Now(), 8)
 	}
-	device := clipDevice{extended: extended, version: clipVersion, read: func() (byte, []byte) { return clipRead(extended) }, write: func(k byte, data []byte) bool {
+	device := clipDevice{extended: extended, changes: clipboardChanged, idle: clipboardIdle, version: clipVersion, read: func() (byte, []byte) { return clipRead(extended) }, write: func(k byte, data []byte) bool {
 		return clipWrite(ctx, k, data)
 	}, save: func(m clipMode) error {
 		return changeBond(ctx, key, func(b *bond) { b.Clip = m })
@@ -228,19 +230,31 @@ func writeClip(c net.Conn, i item) error {
 	return sendClip(c, i, nil)
 }
 func sendClip(c net.Conn, i item, progress func(clipView)) error {
-	h := [5]byte{i.k}
-	le.PutUint32(h[1:], uint32(len(i.b)))
-	c.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	if _, err := c.Write(h[:]); err != nil {
-		return err
+	// A short text or consent update fits in one TLS record. Keep large
+	// payloads chunked without copying their contents into a second buffer.
+	length := 5
+	if len(i.b) <= 1024 {
+		length += len(i.b)
 	}
-	for pos := 0; pos < len(i.b); {
+	h := make([]byte, length)
+	h[0] = i.k
+	le.PutUint32(h[1:], uint32(len(i.b)))
+	pos := copy(h[5:], i.b)
+	c.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	if n, err := c.Write(h); err != nil {
+		return err
+	} else if n != len(h) {
+		return io.ErrShortWrite
+	}
+	for pos < len(i.b) {
 		end := min(pos+(256<<10), len(i.b))
 		if pos > 0 {
 			c.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		}
-		if _, err := c.Write(i.b[pos:end]); err != nil {
+		if n, err := c.Write(i.b[pos:end]); err != nil {
 			return err
+		} else if n != end-pos {
+			return io.ErrShortWrite
 		}
 		pos = end
 		if progress != nil && len(i.b) >= 1<<20 {
@@ -315,6 +329,7 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 	defer tick.Stop()
 	var timer <-chan time.Time
 	var changes <-chan struct{}
+	var nextIdleCheck time.Time
 	schedule := func() {
 		timer = nil
 		changes = nil
@@ -323,9 +338,15 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 			return
 		}
 		delay := interval
-		if interval == 200*time.Millisecond && clipNotified() {
-			changes = clipboardChanged
+		changes = d.changes
+		if changes != nil && clipNotified() {
 			delay = 3 * time.Second
+		} else if d.idle != nil && !time.Now().Before(nextIdleCheck) {
+			if d.idle() {
+				delay = 600 * time.Millisecond
+			} else {
+				nextIdleCheck = time.Now().Add(10 * time.Second)
+			}
 		}
 		tick.Reset(delay)
 		timer = tick.C
@@ -372,14 +393,21 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 				}
 			}
 		case <-changes:
+			// Do not continually postpone the check during a burst. A
+			// hint never grants consent or supplies clipboard contents.
+			changes = nil
+			nextIdleCheck = time.Now().Add(10 * time.Second)
 			tick.Reset(15 * time.Millisecond)
 			timer = tick.C
 		case <-timer:
-			schedule()
 			if state.view() != clipActive || ctx.Err() != nil {
 				continue
 			}
 			v := d.version()
+			if v != last {
+				nextIdleCheck = time.Now().Add(10 * time.Second)
+			}
+			schedule()
 			if v == last {
 				continue
 			}
@@ -424,3 +452,10 @@ func syncClip(parent context.Context, c net.Conn, server bool, pref clipMode, bu
 }
 
 var clipboardChanged = make(chan struct{}, 1)
+
+func signalClipboard() {
+	select {
+	case clipboardChanged <- struct{}{}:
+	default:
+	}
+}

@@ -93,6 +93,9 @@ func TestCancelPair(t *testing.T) {
 	a, b := net.Pipe()
 	defer b.Close()
 	cancel()
+	if found := discover(ctx, bond{}); len(found) != 0 {
+		t.Fatal("discovery after cancellation")
+	}
 	if _, e := pairChannel(ctx, a, true, "Test", nil); e == nil {
 		t.Fatal("ignored cancel")
 	}

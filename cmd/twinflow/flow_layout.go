@@ -198,13 +198,13 @@ type traversal struct {
 	gesture   byte
 }
 
-func (t *traversal) advance(a arrangement, dx, dy int, buttons byte) (landing, bool) {
+func (t *traversal) advance(a *arrangement, dx, dy int, buttons byte) (landing, bool) {
 	m := a.there
 	scale := float64(m.gain) / 1000
 	move := vector{float64(dx) * scale, float64(dy) * scale}
-	back := a.reverse()
-	d, along, out, step := back.side.components(m, t.at, move)
+	d, along, out, step := a.side.opposite().components(m, t.at, move)
 	if t.buttons == 0 && buttons == 0 && out > 0 && out >= d {
+		back := a.reverse()
 		part := d / out
 		if end, ok := back.land(along+part*step, out-d, step*(1-part)); ok {
 			t.at = vector{t.at.x + part*move.x, t.at.y + part*move.y}.clamp(m)
@@ -331,7 +331,7 @@ func (d *duplex) routeMouse(p frame) {
 		if d.mapSet != nil {
 			end, back = d.mapSet.advance(t, dx, dy, d.there.gain, p[1])
 		} else {
-			end, back = t.advance(d.arrangement, dx, dy, p[1])
+			end, back = t.advance(&d.arrangement, dx, dy, p[1])
 		}
 		if nx, ny := t.at.pixels(); nx != x || ny != y {
 			d.sendPoint()

@@ -187,8 +187,9 @@ static void remoteCaps(BOOL down,double t){
 }
 static void keyboard(const uint8_t *b){
     int next[256]={0};
+    BOOL wasRepeating=repeating.usage!=0;
     for(int i=2;i<8;i++){
-        if(b[i]==1){repeating=(KeyRepeat){0};return;}
+        if(b[i]==1){repeating=(KeyRepeat){0};if(wasRepeating)startMotionTimer();return;}
         if(b[i]<224 && macKey(b[i])>=0)next[b[i]]=1;
     }
     double t=now();
@@ -209,7 +210,7 @@ static void keyboard(const uint8_t *b){
         beginRepeat(k,t);
     }
     memcpy(held,next,sizeof held);
-    if(repeating.usage)startMotionTimer();
+    if(repeating.usage||wasRepeating)startMotionTimer();
 }
 static void shortcut(int action){
     int codes[]={-1,33,30,-1,13,24,27,8,9,-1};
@@ -258,6 +259,7 @@ static int localStep(int64_t lines){
     return (lines>0)-(lines<0);
 }
 static void wheel(int src,int v,int h,BOOL systemReversed){
+    if(!v&&!h)return;
     if(src==0){v=localStep(v);h=localStep(h);}
     // Remove macOS's per-event inversion before applying our shared option.
     double t=now(),p=(invert!=systemReversed)?-pixels:pixels;
@@ -367,16 +369,37 @@ static void resetRemote(void){
 }
 #import "flow_settings.h"
 #import "flow_source.h"
+static double nextMotion(double t){
+    double due=INFINITY;
+    if(remote&&repeating.usage&&t-repeating.confirmed<=.15)due=repeating.due;
+    for(int src=0;src<2;src++)for(int i=0;i<2;i++){
+        Axis *a=&axes[src][i];
+        if(a->velocity)due=fmin(due,a->last+coastTicks(a,pixels,smooth)/120.);
+    }
+    return due;
+}
 static void startMotionTimer(void){
     static NSTimer *motion;
-    if(testing||preview||motion)return;
-    motion=[NSTimer timerWithTimeInterval:1./120 repeats:YES block:^(NSTimer *timer){
-        tick();
-        if(remote&&repeating.usage&&now()-repeating.confirmed<=.15)return;
-        for(int src=0;src<2;src++)for(int i=0;i<2;i++)if(axes[src][i].velocity)return;
-        [timer invalidate];motion=nil;
-    }];
-    [NSRunLoop.mainRunLoop addTimer:motion forMode:NSRunLoopCommonModes];
+    static double scheduled;
+    if(testing||preview)return;
+    double t=now(),due=nextMotion(t);
+    if(!isfinite(due)){
+        [motion invalidate];motion=nil;
+        return;
+    }
+    // A new notch may bring the next pixel forward. Never postpone a
+    // pending tick because another report or key confirmation arrived.
+    if(motion&&scheduled>0&&scheduled<=due)return;
+    scheduled=due;
+    if(!motion){
+        motion=[NSTimer timerWithTimeInterval:1./120 repeats:YES block:^(NSTimer *timer){
+            scheduled=0;
+            tick();
+            startMotionTimer();
+        }];
+        [NSRunLoop.mainRunLoop addTimer:motion forMode:NSRunLoopCommonModes];
+    }
+    motion.fireDate=[NSDate dateWithTimeIntervalSinceNow:fmax(.00025,due-t)];
 }
 #import "flow_layout.h"
 
@@ -616,10 +639,6 @@ int deliver(int id,int op,uint64_t data){
     case 7:scroll(1,(int16_t)data,(int16_t)(data>>16));break;
     case 11:
         armed=0;
-        if(boundaryTap&&gameSuspended!=(data!=0)){
-            gameSuspended=data!=0;
-            CGEventTapEnable(boundaryTap,!gameSuspended);
-        }
         if(macPeerLocked())closeLayoutSheet(NO);
         showDirection();break;
     }
@@ -701,6 +720,11 @@ void clipStatus(int id,int enabled,int checked,const char *message){
 }
 long clipVersion(void){
     __block long v;dispatch_sync(dispatch_get_main_queue(),^{v=NSPasteboard.generalPasteboard.changeCount;});return v;
+}
+int clipboardIdle(void){
+    // Query elapsed inactivity only. No additional input tap or key capture.
+    double idle=CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateCombinedSessionState,kCGAnyInputEventType);
+    return isfinite(idle)&&idle>=30.;
 }
 static int readBoard(NSPasteboard *pb,void **ptr,int *size){
     int kind=0;
@@ -923,11 +947,15 @@ static NSString *flowOptionKey(int i){
     if(CGPreflightPostEventAccess())return YES;
     return CGRequestPostEventAccess();
 }
+- (void)refreshStatusClock {
+    statusTimer.fireDate=(asleep||locked||(!local&&!sharing))?NSDate.distantFuture:[NSDate dateWithTimeIntervalSinceNow:1];
+}
 - (void)toggle:(id)sender {
     toggle.state=NSControlStateValueOff;
     if(local){
         if(sender)[NSUserDefaults.standardUserDefaults setBool:NO forKey:@"localEnhancement"];
         enableLocal(NO);
+        [self refreshStatusClock];
         localInfo.stringValue=@"为接在 Mac 上的鼠标启用平滑滚动和自定义按键。";return;
     }
     if(!sender&&!CGPreflightPostEventAccess()){localInfo.stringValue=@"请打开本地增强，按系统提示允许控制权限。";return;}
@@ -939,6 +967,7 @@ static NSString *flowOptionKey(int i){
     }
     if(sender)[NSUserDefaults.standardUserDefaults setBool:YES forKey:@"localEnhancement"];
     toggle.state=NSControlStateValueOn;
+    [self refreshStatusClock];
     localInfo.stringValue=@"已为本机鼠标开启平滑滚动和自定义按键。";
 }
 - (void)decide:(NSButton*)sender {
@@ -1018,6 +1047,7 @@ static NSString *flowOptionKey(int i){
 - (void)start:(id)sender {
     if(sharing){
         stopShare();disconnectScreen(session);++session;sharing=NO;
+        [self refreshStatusClock];
         pairingUI(nil,0);
         findPeer.title=@"选择设备…";
         setClip(NO,0,@"连接后可同步文字、截图和文件。");
@@ -1027,6 +1057,7 @@ static NSString *flowOptionKey(int i){
     if(![self permission]){info.stringValue=@"请允许 TwinFlow 控制目标 App，再点「开始共享」。";return;}
     if(sender&&!CGPreflightListenEventAccess()&&!AXIsProcessTrusted())CGRequestListenEventAccess();
     sharing=YES;clip.enabled=NO;[self refreshConnection];
+    [self refreshStatusClock];
     info.stringValue=@"准备连接…";
     startShare(++session,NULL);
 }
@@ -1042,7 +1073,7 @@ static NSString *flowOptionKey(int i){
 - (void)sessionState:(NSNotification*)n {
     NSString *name=n.name;
     if([name isEqual:NSWorkspaceScreensDidSleepNotification]){displayDark=YES;return;}
-    if([name isEqual:NSWorkspaceScreensDidWakeNotification]){displayDark=NO;return;}
+    if([name isEqual:NSWorkspaceScreensDidWakeNotification]){displayDark=NO;if(linked)refreshBoundaryDisplay();return;}
     if([name isEqual:NSWorkspaceWillSleepNotification])asleep=YES;
     if([name isEqual:NSWorkspaceDidWakeNotification])asleep=NO;
     if([name isEqual:@"com.apple.screenIsLocked"])screenLocked=YES;
@@ -1050,7 +1081,7 @@ static NSString *flowOptionKey(int i){
     if([name isEqual:NSWorkspaceSessionDidResignActiveNotification])inactive=YES;
     if([name isEqual:NSWorkspaceSessionDidBecomeActiveNotification])inactive=NO;
     locked=screenLocked||inactive;
-    statusTimer.fireDate=(asleep||locked)?NSDate.distantFuture:[NSDate dateWithTimeIntervalSinceNow:1];
+    [self refreshStatusClock];
     if(asleep||inactive||!screenLocked)macStopParked();
     if(asleep||locked){
         if(sharing){
@@ -1071,7 +1102,7 @@ static NSString *flowOptionKey(int i){
     if(linked&&gameCheck.state&&!locked&&!asleep)macCheckGame();
 }
 - (void)screenChanged:(NSNotification*)note {
-    if(linked)refreshMacDisplay();
+    if(linked){refreshBoundaryDisplay();refreshMacDisplay();}
     [self gameChanged:note];
 }
 - (void)checkForUpdate:(id)sender {requestUpdate(1);}
@@ -1411,6 +1442,7 @@ static NSString *flowOptionKey(int i){
         }
     }];
     statusTimer.tolerance=.1;
+    [self refreshStatusClock];
     [NSRunLoop.mainRunLoop addTimer:statusTimer forMode:NSRunLoopCommonModes];
 }
 @end

@@ -3,10 +3,30 @@
 #import <Carbon/Carbon.h>
 
 static CFMachPortRef boundaryTap,sendTap;
-static BOOL cursorHidden,cursorDetached,sendSwap,gameSuspended;
+static BOOL cursorHidden,cursorDetached,sendSwap,boundarySuspended;
 static CGPoint cursorAnchor;
 static NSTimer *sendClock;
-static void sendingTick(double time);
+// Main thread only. A display change invalidates both this snapshot and
+// the negotiated layout. Never ask AppKit for all screens per mouse report.
+static CGRect primaryBounds;
+static BOOL singleScreen;
+static void refreshBoundaryDisplay(void){
+    CGDirectDisplayID main=CGMainDisplayID();
+    primaryBounds=CGDisplayIsActive(main)?CGDisplayBounds(main):CGRectZero;
+    singleScreen=NSScreen.screens.count==1;
+}
+static void sendingTick(void);
+static BOOL validForwarding(void){
+    return sendTap&&CGEventTapIsEnabled(sendTap)&&boundaryTap&&CGEventTapIsEnabled(boundaryTap)&&!IsSecureEventInputEnabled();
+}
+static BOOL idleClock;
+void controlClock(int milliseconds){
+    if(!sending)return;
+    [sendClock invalidate];
+    idleClock=milliseconds>50;
+    sendClock=[NSTimer timerWithTimeInterval:milliseconds/1000. repeats:YES block:^(NSTimer *timer){sendingTick();}];
+    [NSRunLoop.mainRunLoop addTimer:sendClock forMode:NSRunLoopCommonModes];
+}
 static int pauseModeForMenu(void){
     if(!preview)return macPauseMode();
     NSArray *args=NSProcessInfo.processInfo.arguments;
@@ -24,6 +44,12 @@ static void showDirection(void){
     int issue=layoutIssue();
     if(issue)summary=issue==1?@"屏幕重叠，已暂停穿屏。请点「排列屏幕」调整。":@"屏幕未接壤，已暂停穿屏。请调整排列。";
     int paused=pauseModeForMenu();
+    BOOL suspend=paused!=0||issue!=0;
+    if(boundaryTap&&suspend!=boundarySuspended){
+        boundarySuspended=suspend;
+        CGEventTapEnable(boundaryTap,!suspend);
+        armed=0;
+    }
     if(paused)summary=paused==1?@"本机已暂停穿屏，可在菜单栏恢复。剪贴板不受影响。":@"对方已暂停穿屏，请在对方电脑恢复。剪贴板不受影响。";
     BOOL sleepingPeer=peerIsLocked();
     if(sleepingPeer)summary=paused?@"对方已锁屏。恢复穿屏后可请求亮屏。":@"向相接边缘继续推鼠标可点亮对方屏幕。解锁后恢复共享。";
@@ -106,6 +132,7 @@ static BOOL ownEvent(CGEventRef e){
            CGEventGetIntegerValueField(e,kCGEventSourceUnixProcessID)>0;
 }
 static CGEventRef sendMotion(CGEventRef e){
+    if(idleClock&&!validForwarding()){yieldControl();return e;}
     int dx=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX);
     int dy=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY);
     // macForward can synchronously cross back. Never warp after it returns.
@@ -166,7 +193,9 @@ int inputReleased(void){
     return YES;
 }
 static BOOL takeControl(int ratio,CGPoint anchor){
-    if(!inputReleased())return NO;
+    // Recheck at the actual hand-off in case display notification is pending.
+    CGDirectDisplayID main=CGMainDisplayID();
+    if(!CGDisplayIsActive(main)||!CGRectEqualToRect(CGDisplayBounds(main),primaryBounds)||!inputReleased())return NO;
     CGEventMask mask=CGEventMaskBit(kCGEventKeyDown)|CGEventMaskBit(kCGEventKeyUp)|CGEventMaskBit(kCGEventFlagsChanged)|
         CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventLeftMouseUp)|CGEventMaskBit(kCGEventLeftMouseDragged)|
         CGEventMaskBit(kCGEventRightMouseDown)|CGEventMaskBit(kCGEventRightMouseUp)|CGEventMaskBit(kCGEventRightMouseDragged)|
@@ -183,8 +212,6 @@ static BOOL takeControl(int ratio,CGPoint anchor){
     memset(gestures[0],0,sizeof gestures[0]);
     sendSwap=!peerMac&&swapCtrlWin;
     sending=YES;
-    sendClock=[NSTimer timerWithTimeInterval:.05 repeats:YES block:^(NSTimer *timer){sendingTick(now());}];
-    [NSRunLoop.mainRunLoop addTimer:sendClock forMode:NSRunLoopCommonModes];
     macForward(1,ratio,0);
     dispatch_async(dispatch_get_main_queue(),^{showDirection();});
     return YES;
@@ -202,29 +229,29 @@ static void observeLocalPointer(CGEventType t,CGEventRef e){
 }
 static CGEventRef onMotion(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void *ctx){
     if(t==kCGEventTapDisabledByTimeout||t==kCGEventTapDisabledByUserInput){
-        yieldControl();if(boundaryTap&&!gameSuspended)CGEventTapEnable(boundaryTap,true);return e;
+        yieldControl();if(boundaryTap&&!boundarySuspended)CGEventTapEnable(boundaryTap,true);return e;
     }
-    if(!linked||(!remote&&t!=kCGEventMouseMoved)||ownEvent(e))return e;
+    if(!linked||boundarySuspended||(!remote&&t!=kCGEventMouseMoved)||ownEvent(e))return e;
     if(remote){observeLocalPointer(t,e);return e;}
     if(sending)return sendMotion(e);
     int dx=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX);
     int dy=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY);
-    CGRect r=screen();
+    CGRect r=primaryBounds;
+    if(CGRectIsEmpty(r)||(!dx&&!dy))return e;
     CGPoint p=CGEventGetLocation(e);
     int x=(int)floor(p.x-r.origin.x),y=(int)floor(p.y-r.origin.y);
     int w=(int)r.size.width,h=(int)r.size.height;
-    if(CGDisplayIsMain(CGMainDisplayID())&&CGDisplayIsActive(CGMainDisplayID())){
-        // A tap may observe a pre-clamped point on a fast report.
-        if(!CGRectContainsPoint(r,p) && NSScreen.screens.count==1){
-            x=MAX(0,MIN(w-1,x)); y=MAX(0,MIN(h-1,y));
-        }
-        int ratio=macMotion(&x,&y,dx,dy,w,h,&armed);
-        if(ratio>=0 && takeControl(ratio,CGPointMake(r.origin.x+x,r.origin.y+y)))return NULL;
+    // A tap may observe a pre-clamped point on a fast report.
+    if(singleScreen){
+        x=MAX(0,MIN(w-1,x)); y=MAX(0,MIN(h-1,y));
     }
+    int ratio=macMotion(&x,&y,dx,dy,w,h,&armed);
+    if(ratio>=0 && takeControl(ratio,CGPointMake(r.origin.x+x,r.origin.y+y)))return NULL;
     return e;
 }
 int connectScreen(int id,int peer,const char *name,const char *adapter){
     if(!sharing||session!=id)return 0;
+    refreshBoundaryDisplay();
     CGEventMask mask=CGEventMaskBit(kCGEventMouseMoved)|
         CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventRightMouseDown)|CGEventMaskBit(kCGEventOtherMouseDown)|
         CGEventMaskBit(kCGEventLeftMouseDragged)|CGEventMaskBit(kCGEventRightMouseDragged)|CGEventMaskBit(kCGEventOtherMouseDragged);
@@ -242,7 +269,7 @@ void disconnectScreen(int id){
     if(session!=id)return;
     returnHome(32768,4);
     if(remote)resetRemote();
-    linked=NO;armed=0;gameSuspended=NO;
+    linked=NO;armed=0;boundarySuspended=NO;
     adapterInfo.toolTip=nil;networkCheck.enabled=YES;
     discardTap(&boundaryTap);discardTap(&sendTap);
     statusItem.button.title=@"";
@@ -253,10 +280,8 @@ void disconnectScreen(int id){
     if(sharing)info.stringValue=@"等待对方重新连接…";
     refreshConnection();
 }
-static void sendingTick(double time){
+static void sendingTick(void){
     if(!sending)return;
-    if(!sendTap||!CGEventTapIsEnabled(sendTap)||!boundaryTap||!CGEventTapIsEnabled(boundaryTap)||IsSecureEventInputEnabled()){
-        yieldControl();return;
-    }
+    if(!validForwarding()){yieldControl();return;}
     macForward(7,0,0);
 }

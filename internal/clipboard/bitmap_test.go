@@ -56,3 +56,48 @@ func TestScreenshot(t *testing.T) {
 		t.Fatal("huge screenshot")
 	}
 }
+
+// Check byte-for-byte equivalence with Go's color conversion, including
+// sub-pixel transparency, indexed-color screenshots and 16-bit sources.
+func TestScreenshotColorModels(t *testing.T) {
+	r := image.Rect(0, 0, 37, 13)
+	palette := color.Palette{color.Black, color.NRGBA{128, 65, 239, 101}, color.White}
+	for _, src := range []interface {
+		image.Image
+		Set(int, int, color.Color)
+	}{
+		image.NewRGBA(r), image.NewNRGBA(r), image.NewGray(r), image.NewGray16(r),
+		image.NewRGBA64(r), image.NewNRGBA64(r), image.NewPaletted(r, palette),
+	} {
+		for y := range r.Dy() {
+			for x := range r.Dx() {
+				a := uint16((y*811 + x*23593) % 65536)
+				if x%3 == 0 {
+					a = 65535
+				}
+				src.Set(x, y, color.NRGBA64{uint16(x * 1479), uint16(y * 3113), uint16(65535 - x*y), a})
+			}
+		}
+		var encoded bytes.Buffer
+		if err := png.Encode(&encoded, src); err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := png.Decode(bytes.NewReader(encoded.Bytes()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dib := PNGToDIB(encoded.Bytes())
+		if len(dib) != 40+r.Dx()*r.Dy()*4 {
+			t.Fatal("size")
+		}
+		for y := range r.Dy() {
+			for x := range r.Dx() {
+				off := 40 + 4*((r.Dy()-1-y)*r.Dx()+x)
+				red, g, b, _ := decoded.At(x, y).RGBA()
+				if [4]byte(dib[off:]) != [4]byte{byte(b >> 8), byte(g >> 8), byte(red >> 8), 255} {
+					t.Fatalf("%T pixel at (%d,%d) changed", src, x, y)
+				}
+			}
+		}
+	}
+}

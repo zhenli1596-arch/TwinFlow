@@ -384,11 +384,16 @@ func announce(ctx context.Context, b bond, nets []lanAdapter) {
 		}
 	}
 }
-func discover(b bond) []nearby {
+func discover(parent context.Context, b bond) []nearby {
+	if parent.Err() != nil {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	nets := targets()
 	var wg sync.WaitGroup
 	ch := make(chan nearby, 16)
-	for _, n := range nets {
+	for rank, n := range nets {
 		dst := broadcast(n.IPNet)
 		if dst == nil {
 			continue
@@ -396,17 +401,18 @@ func discover(b bond) []nearby {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sock, e := n.udp(context.Background(), 0)
+			sock, e := n.udp(ctx, 0)
 			if e != nil {
 				return
 			}
 			defer sock.Close()
+			defer context.AfterFunc(ctx, func() { sock.Close() })()
 			var rnd [16]byte
 			rand.Read(rnd[:])
 			nonce := string(rnd[:])
 			q := probe + nonce
 			sock.SetDeadline(time.Now().Add(1100 * time.Millisecond))
-			if !n.current() {
+			if !n.current() || ctx.Err() != nil {
 				return
 			}
 			if _, e = sock.WriteToUDP([]byte(q+proof(b.Key, q)), &net.UDPAddr{IP: dst, Port: discoverPort}); e != nil {
@@ -425,6 +431,15 @@ func discover(b bond) []nearby {
 				if name != "" {
 					select {
 					case ch <- nearby{name, src.IP.String()}:
+						// A previously paired peer has proved its identity.
+						// No other answer can outrank the preferred adapter.
+						// Never shorten a new pairing scan.
+						if len(b.Key) != 0 {
+							if rank == 0 {
+								cancel()
+							}
+							return
+						}
 					default:
 						return
 					}
@@ -434,6 +449,9 @@ func discover(b bond) []nearby {
 	}
 	wg.Wait()
 	close(ch)
+	if parent.Err() != nil {
+		return nil
+	}
 	var found []nearby
 	seen := map[string]bool{}
 	for d := range ch {

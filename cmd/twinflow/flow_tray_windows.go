@@ -68,6 +68,7 @@ func syncTray() {
 	if tray.closing || tray.icon == 0 || ui.window == 0 {
 		return
 	}
+	defer updateScanTimer()
 	tip := trayTip(ui.panelState, active)
 	if tray.added && tip == tray.tip {
 		return

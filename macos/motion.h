@@ -13,7 +13,23 @@ static double glide(double v,double smooth) {
     double extra=2*fast*fast/(fast+2)+3*burst*burst/(burst+1);
     return v+copysign(smooth*extra,v);
 }
+static double scrollTau(double smooth){return .012+.098*smooth;}
+static double scrollLead(double unit,double smooth){return fmax(1,round(unit*exp(-smooth*3)));}
+// Keep 120 Hz through the fast part. In the linear tail, solve the same
+// exponential for the first tick that could round to a nonzero pixel.
+// Always schedule the final tick that clears the axis at the 0.01 cutoff.
+static int coastTicks(const Axis *a,double pixels,double smooth){
+    double speed=fabs(a->velocity);
+    if(speed>1||smooth<=0)return 1;
+    double unit=round(fabs(pixels));
+    double remaining=speed*(unit-scrollLead(unit,smooth));
+    if(remaining<=.01)return 1;
+    double needed=.5-(a->velocity<0?-a->fraction:a->fraction);
+    double seconds=scrollTau(smooth)*log(remaining/fmax(.01,remaining-needed));
+    return (int)fmax(1,ceil(seconds*120-1e-8));
+}
 static int scrollStep(Axis *a,int steps,double now,double pixels,double smooth) {
+    if(!steps&&!a->velocity)return 0;
     double input=pixels<0?-(double)steps:steps;
     double unit=round(fabs(pixels));
     if(smooth<=0){
@@ -21,12 +37,11 @@ static int scrollStep(Axis *a,int steps,double now,double pixels,double smooth) 
         return (int)fmax(-2400,fmin(2400,unit*input));
     }
     if(input*a->velocity<0)*a=(Axis){0};
-    if(!input&&!a->velocity)return 0;
 
     // Respond to the first notch immediately. The rest of its distance
     // comes from integrating the decay. Faster turns extend the same glide.
-    double tau=.012+.098*smooth;
-    double lead=fmax(1,round(unit*exp(-smooth*3)));
+    double tau=scrollTau(smooth);
+    double lead=scrollLead(unit,smooth);
     double v=a->velocity;
     double next=v*exp(-fmax(0,now-a->last)/tau);
     if(fabs(next)*(unit-lead)<.01)next=0;

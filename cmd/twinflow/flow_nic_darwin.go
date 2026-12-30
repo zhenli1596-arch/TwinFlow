@@ -5,8 +5,31 @@ package main
 /*
 #cgo LDFLAGS: -framework SystemConfiguration -framework CoreFoundation
 #include <SystemConfiguration/SystemConfiguration.h>
+#include <dispatch/dispatch.h>
 #include <stdlib.h>
 #include <string.h>
+
+extern void macAdapterChange(void);
+static void adapterEvent(SCDynamicStoreRef store, CFArrayRef keys, void *info) {
+ macAdapterChange();
+}
+static SCDynamicStoreRef watchAdapters(void) {
+ SCDynamicStoreRef store=SCDynamicStoreCreate(NULL,CFSTR("TwinFlow"),adapterEvent,NULL);
+ if(!store) return NULL;
+ const void *names[]={CFSTR("State:/Network/Interface/.*"),CFSTR("State:/Network/Service/.+/IPv4"),
+                     CFSTR("State:/Network/Global/IPv4"),CFSTR("Setup:/Network/.*")};
+ CFArrayRef keys=CFArrayCreate(NULL,names,sizeof(names)/sizeof(names[0]),&kCFTypeArrayCallBacks);
+ Boolean ok=keys && SCDynamicStoreSetNotificationKeys(store,NULL,keys) &&
+            SCDynamicStoreSetDispatchQueue(store,dispatch_get_global_queue(QOS_CLASS_UTILITY,0));
+ if(keys) CFRelease(keys);
+ if(ok) return store;
+ CFRelease(store);
+ return NULL;
+}
+static void unwatchAdapters(SCDynamicStoreRef store) {
+ SCDynamicStoreSetDispatchQueue(store,NULL);
+ CFRelease(store);
+}
 
 static int portKind(const char *bsd) {
  CFArrayRef list=SCNetworkInterfaceCopyAll();
@@ -32,9 +55,39 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
+
+// The OS callback can race with a reconnect. Do not pass Go pointers to
+// SystemConfiguration or close a channel while a callback is in flight.
+var macAdapterListeners sync.Map
+
+//export macAdapterChange
+func macAdapterChange() {
+	macAdapterListeners.Range(func(key, _ any) bool {
+		select {
+		case key.(chan struct{}) <- struct{}{}:
+		default:
+		}
+		return true
+	})
+}
+
+func adapterChanges() (<-chan struct{}, func()) {
+	events := make(chan struct{}, 1)
+	macAdapterListeners.Store(events, true)
+	store := C.watchAdapters()
+	if store == 0 {
+		macAdapterListeners.Delete(events)
+		return nil, func() {}
+	}
+	return events, func() {
+		macAdapterListeners.Delete(events)
+		C.unwatchAdapters(store)
+	}
+}
 
 func adapterKind(it net.Interface) string {
 	// Ignore bridges, awdl, vmnet and tunnels even if they have a private IPv4.

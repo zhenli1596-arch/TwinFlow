@@ -64,11 +64,16 @@ func (n lanAdapter) label() string {
 	}
 	return kind + " · " + n.name
 }
+func lanInterface(it net.Interface) bool {
+	return it.Index > 0 && it.Flags&(net.FlagUp|net.FlagBroadcast) == net.FlagUp|net.FlagBroadcast &&
+		it.Flags&(net.FlagLoopback|net.FlagPointToPoint) == 0
+}
+
 func adapters(strict bool) []lanAdapter {
 	list, _ := net.Interfaces()
 	var result []lanAdapter
 	for _, it := range list {
-		if it.Index <= 0 || it.Flags&(net.FlagUp|net.FlagBroadcast) != net.FlagUp|net.FlagBroadcast || it.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
+		if !lanInterface(it) {
 			continue
 		}
 		ips, _ := it.Addrs()
@@ -101,6 +106,40 @@ func (n lanAdapter) same(other lanAdapter) bool {
 func (n lanAdapter) current() bool {
 	return slices.ContainsFunc(targets(), n.same)
 }
+
+// Only for a socket already validated and bound to this interface. An OS
+// change notification, a new connection or a periodic audit always goes
+// through current(), including the hardware type and adapter selection.
+func (n lanAdapter) stillBound() bool {
+	selected := options().Interface
+	if (selected != "" && n.name != selected) || n.strict != (selected != "" || physicalOnly()) || (n.strict && n.kind == "") {
+		return false
+	}
+	it, err := net.InterfaceByIndex(n.index)
+	if err != nil || it.Name != n.name || !lanInterface(*it) {
+		return false
+	}
+	ips, err := it.Addrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range ips {
+		if ip, ok := addr.(*net.IPNet); ok && n.IP.Equal(ip.IP) && slices.Equal(n.Mask, ip.Mask) {
+			return true
+		}
+	}
+	return false
+}
+
+const adapterPoll = 3 * time.Second
+
+func adapterAudit(events <-chan struct{}) time.Duration {
+	if events != nil {
+		return 30 * time.Second
+	}
+	return adapterPoll
+}
+
 func (n lanAdapter) tcpDialer(timeout time.Duration) net.Dialer {
 	return net.Dialer{Timeout: timeout, LocalAddr: &net.TCPAddr{IP: n.IP}, Control: n.control}
 }

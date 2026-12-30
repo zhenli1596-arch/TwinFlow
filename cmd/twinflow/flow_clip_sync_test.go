@@ -7,13 +7,113 @@ import (
 
 	"bytes"
 	"context"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+type clipWriter struct {
+	net.Conn
+	buffer        bytes.Buffer
+	writes, limit int
+}
+
+func (w *clipWriter) SetWriteDeadline(time.Time) error { return nil }
+func (w *clipWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.limit > 0 {
+		p = p[:min(len(p), w.limit)]
+	}
+	return w.buffer.Write(p)
+}
+
+func TestClipboardPackets(t *testing.T) {
+	for _, size := range []int{1, 1024, 1025, 256 << 10, 1<<20 + 15} {
+		w := new(clipWriter)
+		text := bytes.Repeat([]byte("a"), size)
+		if e := writeClip(w, item{1, text}); e != nil {
+			t.Fatal(e)
+		}
+		got, e := readClip(&w.buffer)
+		if e != nil || got.k != 1 || !bytes.Equal(got.b, text) || w.buffer.Len() != 0 {
+			t.Fatal(size, e)
+		}
+		if size <= 1024 && w.writes != 1 {
+			t.Fatal("extra TLS record", size)
+		}
+		if e := writeClip(&clipWriter{limit: 5}, item{1, text}); e != io.ErrShortWrite {
+			t.Fatal("truncated clipboard", size, e)
+		}
+	}
+}
+
+func TestClipboardIdleAndHandoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		left, right := net.Pipe()
+		a, b := board(), board()
+		d := a.device()
+		hints := make(chan struct{}, 1)
+		d.changes = hints
+		d.idle = func() bool { return true }
+		go syncClip(ctx, left, true, clipOn, a.clicks, d, 200*time.Millisecond)
+		go syncClip(ctx, right, false, clipOn, b.clicks, b.device(), 200*time.Millisecond)
+		a.expect(t, clipActive)
+		b.expect(t, clipActive)
+		synctest.Wait()
+		time.Sleep(60 * time.Second)
+		synctest.Wait()
+		if a.checks != 101 || b.checks != 301 || a.reads+b.reads != 0 {
+			t.Fatal("idle cadence", a.checks, b.checks)
+		}
+		a.set(item{1, []byte("copy just before crossing")})
+		hints <- struct{}{}
+		synctest.Wait()
+		for range 14 {
+			time.Sleep(time.Millisecond)
+			select {
+			case hints <- struct{}{}:
+			default:
+			}
+		}
+		synctest.Wait()
+		if len(b.copied) != 0 {
+			t.Fatal("did not wait for the new copy")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		if len(b.copied) != 1 || string((<-b.copied).b) != "copy just before crossing" {
+			t.Fatal("hint postponed or ignored")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(b.copied) != 0 || len(a.copied) != 0 || a.reads != 1 {
+			t.Fatal("clipboard loop")
+		}
+		a.expect(t, clipActive)
+		b.expect(t, clipActive)
+		a.clicks <- struct{}{}
+		a.expect(t, clipIdle)
+		b.expect(t, clipIdle)
+		synctest.Wait()
+		checks := a.checks
+		select {
+		case hints <- struct{}{}:
+		default:
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if a.checks != checks {
+			t.Fatal("clipboard checked after disable")
+		}
+	})
+}
 
 type testBoard struct {
 	sync.Mutex

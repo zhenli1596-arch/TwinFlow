@@ -58,7 +58,7 @@ func programPath(pid uint32) string {
 	defer mem("CloseHandle", handle)
 	b := make([]uint16, 32768)
 	n := uint32(len(b))
-	ok, _, _ := kernel.NewProc("QueryFullProcessImageNameW").Call(handle, 0, uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&n)))
+	ok, _, _ := kernel.proc("QueryFullProcessImageNameW").Call(handle, 0, uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&n)))
 	if ok == 0 {
 		return ""
 	}
@@ -82,9 +82,6 @@ func gameEngine(name string) bool {
 func newGameWatch(games []string) gameWatch {
 	const foreground = 3 // EVENT_SYSTEM_FOREGROUND
 	hook := win("SetWinEventHook", foreground, foreground, 0, foregroundChanged, 0, 0, 0)
-	// Keep the existing UI timer available for resizes in the same window,
-	// including when the peer is at its lock screen.
-	win("SetTimer", ui.window, linkTimer, 1000, 0)
 	var last uintptr
 	var pid uint32
 	var candidate bool
@@ -92,9 +89,6 @@ func newGameWatch(games []string) gameWatch {
 	return gameWatch{close: func() {
 		if hook != 0 {
 			win("UnhookWinEvent", hook)
-		}
-		if ui.PeerLocked {
-			win("KillTimer", ui.window, linkTimer)
 		}
 	}, probe: func() bool {
 		h := win("GetForegroundWindow")

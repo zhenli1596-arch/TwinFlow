@@ -26,8 +26,8 @@ func validRoute() bool {
 	if releasing || !canHandOff() || localOwner == 0 {
 		return false
 	}
-	visible, _, _ := isVisible.Call(hwnd)
-	owner, _, _ := foregroundWindow.Call()
+	visible, _, _ := syscall.SyscallN(isVisible.Addr(), hwnd)
+	owner, _, _ := syscall.SyscallN(foregroundWindow.Addr())
 	return visible != 0 && owner == localOwner
 }
 func endSoon() {
@@ -37,7 +37,7 @@ func endSoon() {
 	}
 }
 func next(code, msg, data uintptr) uintptr {
-	r, _, _ := nextHandler.Call(0, code, msg, data)
+	r, _, _ := syscall.SyscallN(nextHandler.Addr(), 0, code, msg, data)
 	return r
 }
 
@@ -45,12 +45,12 @@ func next(code, msg, data uintptr) uintptr {
 // and the indicator share the same Windows input queue.
 func panelKeys() bool { return localOwner != 0 && localOwner == ui.window }
 
-func panelRawKey(data []byte) {
+func panelRawKey(data [16]byte) {
 	if !validRoute() {
 		returnLocal()
 		return
 	}
-	p, send := state.panelKey(data, connected.peer)
+	p, send := state.panelKey(data[:], connected.peer)
 	if !send {
 		return
 	}

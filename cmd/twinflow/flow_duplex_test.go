@@ -51,8 +51,8 @@ func TestDuplex(t *testing.T) {
 			}
 			b, p, enabled, err := negotiatePeer(ctx, connectionResult{c: c.(*tls.Conn), hello: hello, rec: bond{Role: dialRole}}, false, peer, 0, nil)
 			a := <-resultCh
-			if !enabled.pause || !a.enabled.pause || !enabled.wake || !a.enabled.wake {
-				t.Fatal("pause or wake negotiation")
+			if !enabled.pause || !a.enabled.pause || !enabled.wake || !a.enabled.wake || !enabled.sharedRTT || !a.enabled.sharedRTT {
+				t.Fatal("pause, wake or shared heartbeat negotiation")
 			}
 			if !enabled.origins || !a.enabled.origins || !enabled.screens || !a.enabled.screens || !a.enabled.seamless || !enabled.seamless || !enabled.calibratable || !a.enabled.calibratable || b.Shift != -183 || b.Sizes != (calibration{238, 270}) || a.err != nil || err != nil || a.p != peer || p != local || a.b.Side.opposite() != b.Side {
 				t.Fatal(a.err, err, a.p, p)
@@ -161,6 +161,42 @@ func TestPCInput(t *testing.T) {
 	}
 }
 
+func TestPCRepeatDeadline(t *testing.T) {
+	presses := 0
+	k := pcKeyboard{delay: 500 * time.Millisecond, step: 35 * time.Millisecond, key: func(_ pcScan, down bool) bool {
+		if down {
+			presses++
+		}
+		return true
+	}}
+	start := time.Now()
+	first := start.Add(k.delay)
+	report := []byte{0, 0, 4, 0, 0, 0, 0, 0}
+	for ms := 0; ms <= 500; ms += 50 {
+		now := start.Add(time.Duration(ms) * time.Millisecond)
+		if k.update(report, now) != nil || k.nextRepeat(now) != first {
+			t.Fatal("confirmation postponed the first repeat")
+		}
+	}
+	if !k.tick(first.Add(-time.Millisecond)) || presses != 1 || !k.tick(first.Add(4*time.Millisecond)) || presses != 2 || k.due != first.Add(k.step) {
+		t.Fatal("early repeat or timer drift")
+	}
+	late := first.Add(150 * time.Millisecond)
+	if !k.tick(late) || presses != 3 || k.due != late.Add(k.step) || !k.nextRepeat(late.Add(1)).IsZero() {
+		t.Fatal("late repeat burst or expiration")
+	}
+	if !k.tick(late.Add(k.step)) || presses != 3 {
+		t.Fatal("repeated without confirmation")
+	}
+	if k.update(report, late.Add(k.step)) != nil || k.nextRepeat(late.Add(k.step)).IsZero() {
+		t.Fatal("did not resume after confirmation")
+	}
+	report[2] = 0
+	if k.update(report, late.Add(2*k.step)) != nil || !k.nextRepeat(late.Add(2*k.step)).IsZero() {
+		t.Fatal("key release")
+	}
+}
+
 func TestOlderPeer(t *testing.T) {
 	s, c := pair(t, false)
 	old := frame{ready, 0, 0, 0, 4, byte(windowsOS), byte(leftEdge), byte(dialRole)}
@@ -173,8 +209,25 @@ func TestOlderPeer(t *testing.T) {
 		done <- send(c, old)
 	}()
 	b, _, enabled, err := negotiatePeer(context.Background(), connectionResult{c: s.(*tls.Conn), rec: bond{Role: listenRole, Side: rightEdge}}, true, macOS, 0, nil)
-	if err != nil || <-done != nil || enabled.seamless || enabled.calibratable || enabled.pause || enabled.wake || b.Side != rightEdge {
+	if err != nil || <-done != nil || enabled.seamless || enabled.calibratable || enabled.pause || enabled.wake || enabled.sharedRTT || b.Side != rightEdge {
 		t.Fatal("0.7.0 compatibility", err, enabled)
+	}
+}
+
+func TestPreviousHeartbeat(t *testing.T) {
+	s, c := pair(t, false)
+	// v0.15.0 understands all features through wake, but needs its own probe.
+	old := frame{ready, 0, 0, 0, 4, byte(windowsOS), byte(leftEdge), byte(dialRole), 127}
+	done := make(chan frame, 1)
+	go func() {
+		_, _ = read(c)
+		_ = send(c, old)
+		layout, _ := read(c)
+		done <- layout
+	}()
+	_, _, enabled, err := negotiatePeer(context.Background(), connectionResult{c: s.(*tls.Conn), rec: bond{Role: listenRole, Side: rightEdge}}, true, macOS, 0, nil)
+	if err != nil || enabled.sharedRTT || !enabled.extended || !enabled.wake || (<-done)[0] != placementCommit {
+		t.Fatal("v0.15.0 fallback", enabled, err)
 	}
 }
 

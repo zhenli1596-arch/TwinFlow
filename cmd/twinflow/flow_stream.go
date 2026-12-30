@@ -21,6 +21,14 @@ type inputQueue struct {
 	dragging     bool
 }
 
+const (
+	frameBytes  = len(frame{})
+	burstFrames = 32
+	// Refresh socket deadlines at most ten times a second during a burst.
+	// They still expire no later than the original 1s write / 2s read bounds.
+	deadlineStep = 100 * time.Millisecond
+)
+
 func (q *inputQueue) push(p frame) (notify, ok bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -57,6 +65,31 @@ func (q *inputQueue) pop() (p frame, ok, more bool) {
 	return p, true, q.count > 0
 }
 
+// Drain only frames already queued, never wait to fill a packet. One write
+// is still an ordered sequence of the original fixed-size v4 messages.
+func (q *inputQueue) take(dst *[burstFrames * frameBytes]byte) (size int, more bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := min(q.count, burstFrames)
+	for range n {
+		copy(dst[size:], q.buf[q.first][:])
+		size += frameBytes
+		q.first = (q.first + 1) % len(q.buf)
+	}
+	q.count -= n
+	return size, q.count != 0
+}
+
+// Two new peers share the listener's RTT measurement. The dialer needs
+// no ticker. Older peers continue to send independent probes unchanged.
+type pulseRole byte
+
+const (
+	pulseBoth pulseRole = iota
+	pulseLead
+	pulseEcho
+)
+
 type inputStream struct {
 	out       inputQueue
 	wake      chan struct{}
@@ -66,6 +99,11 @@ type inputStream struct {
 	rtt       atomic.Int64
 	quiet     <-chan struct{}
 	receipt   atomic.Bool
+	pulse     pulseRole
+	// Only the control reader accesses these, including on fragmented TLS reads.
+	readBuf  [burstFrames * frameBytes]byte
+	unread   []byte
+	nextRead time.Time
 }
 
 func (s *inputStream) quieted() bool {
@@ -83,15 +121,31 @@ func standbyFrame(p frame) bool {
 
 // The transition is one-way. quiesce also clears a deadline on a read
 // already in progress. Recheck after setting it to cover a concurrent lock.
-func (s *inputStream) readControl(c net.Conn) (p frame, err error) {
-	if !s.quieted() {
-		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+func (s *inputStream) readControl(c net.Conn) (frame, error) {
+	if len(s.unread) < frameBytes {
+		if !s.quieted() {
+			now := time.Now()
+			if !now.Before(s.nextRead) {
+				c.SetReadDeadline(now.Add(2 * time.Second))
+				s.nextRead = now.Add(deadlineStep)
+				if s.quieted() {
+					c.SetReadDeadline(time.Time{})
+				}
+			}
+		}
+		n := copy(s.readBuf[:], s.unread)
+		got, err := io.ReadAtLeast(c, s.readBuf[n:], frameBytes-n)
+		if err != nil {
+			if n != 0 && err == io.EOF {
+				err = io.ErrUnexpectedEOF
+			}
+			return frame{}, err
+		}
+		s.unread = s.readBuf[:n+got]
 	}
-	if s.quieted() {
-		c.SetReadDeadline(time.Time{})
-	}
-	_, err = io.ReadFull(c, p[:])
-	return
+	p := frame(s.unread)
+	s.unread = s.unread[frameBytes:]
+	return p, nil
 }
 
 func (s *inputStream) emit(p frame) {
@@ -104,30 +158,51 @@ func (s *inputStream) emit(p frame) {
 		return
 	}
 	if notify {
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
+		s.notify()
 	}
 }
 
-// Both clocks remain local. A negotiated ping echoes a sequence marker once.
+func (s *inputStream) notify() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// The timestamp belongs to the measuring peer. In shared mode its low 46
+// bits identify the probe, and the top 16 bits carry the previous RTT in
+// milliseconds (-1 when the last reply did not arrive). No clock sync.
+const sharedStampMask = 1<<46 - 1
+
 func (s *inputStream) probe() frame {
 	p := frame{ping, 1}
-	stamp := time.Since(s.start).Nanoseconds()
+	stamp := max(1, time.Since(s.start).Nanoseconds())
 	if s.lastProbe.Swap(stamp) != 0 {
 		s.rtt.Store(-1)
 	}
 	le.PutUint64(p[1:], uint64(stamp)<<2|1)
+	if s.pulse == pulseLead {
+		le.PutUint16(p[7:], uint16(min(32767, s.rtt.Load())))
+	}
 	return p
 }
 func (s *inputStream) heartbeat(p frame) {
 	switch p[1] & 3 {
 	case 1:
+		if s.pulse == pulseEcho {
+			s.rtt.Store(max(-1, int64(int16(le.Uint16(p[7:])))))
+		}
 		p[1]++
 		s.emit(p)
 	case 2:
 		stamp := int64(le.Uint64(p[1:]) >> 2)
+		if s.pulse == pulseLead {
+			last := s.lastProbe.Load()
+			if last&sharedStampMask != stamp&sharedStampMask {
+				return
+			}
+			stamp = last
+		}
 		if stamp > 0 && s.lastProbe.CompareAndSwap(stamp, 0) {
 			s.rtt.Store(max(1, (time.Since(s.start).Nanoseconds()-stamp+500000)/1000000))
 		}
@@ -139,17 +214,29 @@ func (s *inputStream) transmit(ctx context.Context, c net.Conn, extended bool) {
 	if extended {
 		interval = 750 * time.Millisecond
 	}
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
+	var tick *time.Ticker
+	var beats <-chan time.Time
+	if s.pulse != pulseEcho {
+		tick = time.NewTicker(interval)
+		defer tick.Stop()
+		beats = tick.C
+	}
 	quiet := s.quiet
+	var batch [burstFrames * frameBytes]byte
+	var nextWrite time.Time
 	for ctx.Err() == nil {
+		var size int
 		select {
 		case <-ctx.Done():
 			return
 		case <-quiet:
-			tick.Stop()
+			if tick != nil {
+				tick.Stop()
+			}
+			beats = nil
 			quiet = nil
-		case <-tick.C:
+			continue
+		case <-beats:
 			if s.quieted() {
 				continue
 			}
@@ -157,46 +244,51 @@ func (s *inputStream) transmit(ctx context.Context, c net.Conn, extended bool) {
 			if extended {
 				p = s.probe()
 			}
-			if send(c, p) != nil {
-				return
-			}
+			size = copy(batch[:], p[:])
 		case <-s.wake:
-			for range 64 {
-				p, ok, more := s.out.pop()
-				if !ok {
-					break
-				}
-				if s.quieted() && !standbyFrame(p) {
-					continue
-				}
-				if p == (frame{wakeRequest}) {
-					// No keepalives. Only check for a dead path on an explicit push.
-					s.receipt.Store(true)
-					time.AfterFunc(4*time.Second, func() {
-						if s.receipt.Swap(false) {
-							s.cancel()
-						}
-					})
-				}
-				if ctx.Err() != nil || send(c, p) != nil {
-					return
-				}
-				if !more {
-					break
-				}
-			}
-			// A producer only wakes the consumer on the empty-to-nonempty edge.
-			s.out.mu.Lock()
-			more := s.out.count > 0
-			s.out.mu.Unlock()
+			var more bool
+			size, more = s.out.take(&batch)
 			if more {
-				select {
-				case s.wake <- struct{}{}:
-				default:
-				}
+				s.notify()
 			}
 		}
+		if s.quieted() {
+			size = s.standbyOnly(batch[:size])
+		}
+		if size == 0 || ctx.Err() != nil {
+			continue
+		}
+		now := time.Now()
+		if !now.Before(nextWrite) {
+			c.SetWriteDeadline(now.Add(time.Second))
+			nextWrite = now.Add(deadlineStep)
+		}
+		if n, err := c.Write(batch[:size]); err != nil || n != size {
+			return
+		}
 	}
+}
+
+// The screen may lock with normal input still in the queue. Recheck the
+// whole batch after dequeueing and retain only explicit standby messages.
+func (s *inputStream) standbyOnly(data []byte) int {
+	size := 0
+	for off := 0; off < len(data); off += frameBytes {
+		p := frame(data[off:])
+		if !standbyFrame(p) {
+			continue
+		}
+		if p == (frame{wakeRequest}) {
+			s.receipt.Store(true)
+			time.AfterFunc(4*time.Second, func() {
+				if s.receipt.Swap(false) {
+					s.cancel()
+				}
+			})
+		}
+		size += copy(data[size:], p[:])
+	}
+	return size
 }
 func linkSummary() string {
 	if connected == nil {
@@ -211,7 +303,7 @@ func linkSummary() string {
 			label += fmt.Sprintf(" · 往返 %d ms", ms)
 		} else if ms < 0 {
 			label += " · 延迟过高"
-		} else if s.lastProbe.Load() > 0 {
+		} else if s.lastProbe.Load() > 0 || s.pulse == pulseEcho {
 			label += " · 测量中"
 		}
 	}

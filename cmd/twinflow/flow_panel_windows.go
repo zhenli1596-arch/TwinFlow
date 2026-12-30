@@ -27,6 +27,8 @@ type controls struct {
 	buttons                                 map[int]uintptr
 	dpi                                     int
 	panel                                   *scene
+	panelDirty, planDirty, refreshQueued    bool
+	scanRunning, linkRunning                bool
 	drag                                    *layoutDrag
 	devices                                 []nearby
 	selectedIP                              string
@@ -61,7 +63,14 @@ func init() {
 		blocked: func(dx, dy int, flags uint16, extra uint32) bool {
 			return blockLocalCrossing(dx, dy, flags, extra) || ui.menuOpen || ui.drag != nil || ui.Calibrating
 		},
-		cross: func(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
+		cross: func(armed *bool, x, y, dx, dy int) (int, bool) {
+			// The display snapshot is invalidated by WM_DISPLAYCHANGE.
+			// Old sessions without a layout still query the primary monitor.
+			r := connected.here.primary()
+			w, h := r.Dx(), r.Dy()
+			if !connected.seamless || w < 2 || h < 2 {
+				w, h = monitorSize()
+			}
 			return connected.crossing(armed, x, y, dx, dy, w, h)
 		},
 		send: func(p frame) {
@@ -117,7 +126,7 @@ func scan() {
 	token, window, rec := ui.scan, ui.window, ui.rec
 	redraw()
 	go func() {
-		devices := discover(rec)
+		devices := discover(context.Background(), rec)
 		dispatch(window, func() {
 			if token != ui.scan {
 				return
@@ -180,6 +189,35 @@ func stopInputMonitor() {
 	win("RegisterRawInputDevices", uintptr(unsafe.Pointer(&devices)), 2, unsafe.Sizeof(devices[0]))
 }
 
+func updateLinkTimer(visible bool) {
+	needed := ui.Connected && (ui.GameMode || (visible && !ui.PeerLocked))
+	if needed == ui.linkRunning {
+		return
+	}
+	if needed {
+		ui.linkRunning = win("SetTimer", ui.window, linkTimer, 1000, 0) != 0
+	} else {
+		win("KillTimer", ui.window, linkTimer)
+		ui.linkRunning = false
+	}
+}
+
+// Reconnection of an approved peer belongs to peerRun. A healthy tray
+// needs a scan timer only for initial discovery or a stopped worker.
+func updateScanTimer() {
+	needed := !tray.closing && !ui.locked && !ui.sleeping && !ui.inactive &&
+		(!tray.added || (!ui.Connected && !ui.Paused && !ui.Blocked && (!ui.Trusted || network == nil)))
+	if needed == ui.scanRunning {
+		return
+	}
+	if needed {
+		ui.scanRunning = win("SetTimer", ui.window, 1, 6000, 0) != 0
+	} else {
+		win("KillTimer", ui.window, 1)
+		ui.scanRunning = false
+	}
+}
+
 func watchWindows(addr string) {
 	window := ui.window
 	dispatchUI := func(f func()) { dispatch(window, f) }
@@ -240,9 +278,10 @@ func watchWindows(addr string) {
 			ui.Scanning = false
 			ui.Connected = true
 			ui.PeerLocked = false
+			updateScanTimer()
 			ui.AllowWake = connected.wakeAllowed()
 			ui.Adapter = connected.adapter
-			win("SetTimer", ui.window, linkTimer, 1000, 0)
+			updateLinkTimer(win("IsWindowVisible", ui.window) != 0)
 			ui.Manual = false
 			ui.Paused = false
 			ui.rec = b
@@ -262,14 +301,25 @@ func watchWindows(addr string) {
 			ui.Connected = false
 			ui.PeerLocked = false
 			ui.Adapter = ""
-			win("KillTimer", ui.window, linkTimer)
+			updateLinkTimer(false)
 			ui.Receiving = false
 			ui.Crossing = crossingEnabled
 			ui.Clip = clipUnavailable
 			ui.Status = "已恢复本机控制，等待对方重新连接。"
 			redraw()
 		},
-		clip: func(v clipView) { ui.Clip = v; redraw() },
+		clip: func(v clipView) {
+			before := ui.Clip
+			ui.Clip = v
+			if before == v {
+				return
+			}
+			if before.checked() && v.checked() && ui.panel != nil {
+				updateCaption(ui.panel.clipWord, v.message())
+				return
+			}
+			redraw()
+		},
 	}, addr)
 }
 
@@ -432,6 +482,7 @@ func invoke(id int) {
 			break
 		}
 		ui.GameMode = !ui.GameMode
+		updateLinkTimer(win("IsWindowVisible", ui.window) != 0)
 	case gameListID:
 		manageGames()
 	case leftID, rightID, topID, bottomID:
@@ -469,10 +520,10 @@ func invoke(id int) {
 // Never keep remote control across a lock, user switch or suspend. Network
 // recovery is independent of whether the settings window is visible.
 func sessionChanged() {
+	defer updateScanTimer()
 	if ui.sleeping || ui.locked || ui.inactive {
 		ui.scan++
 		ui.Scanning = false
-		win("KillTimer", ui.window, 1)
 		if ui.locked && !ui.sleeping && !ui.inactive && ui.displayWatch != 0 &&
 			((network != nil && network.parked.Load()) || parkForWake()) {
 			ui.Status = "本机已锁屏，解锁后恢复共享。"
@@ -483,7 +534,6 @@ func sessionChanged() {
 		return
 	}
 	stopParkedWake()
-	win("SetTimer", ui.window, 1, 6000, 0)
 	if !ui.Paused {
 		scan()
 	}
@@ -500,11 +550,18 @@ func updateDrag(l uintptr) {
 	x, y := dragPoint(l)
 	plan := ui.drag.moved(panelDiagram, x, y)
 	if plan != ui.Plan {
+		sideChanged := ui.Side != plan.side
 		ui.Plan, ui.Side = plan, plan.side
-		ui.panel = layout(ui.panelState, ui.dpi)
-		invalid(ui.window)
-		for i := leftID; i <= bottomID; i++ {
-			invalid(ui.buttons[i])
+		// Mouse reports can arrive faster than a window can present.
+		// Keep the latest geometry and rasterize it once at WM_PAINT.
+		if !ui.planDirty {
+			ui.planDirty = true
+			invalid(ui.window)
+		}
+		if sideChanged {
+			for i := leftID; i <= bottomID; i++ {
+				invalid(ui.buttons[i])
+			}
 		}
 	}
 }
@@ -528,7 +585,9 @@ func endDrag(apply bool) {
 }
 
 func queuePanelRefresh() {
-	win("PostMessageW", ui.window, wmRefreshPanel, 0, 0)
+	if !ui.refreshQueued {
+		ui.refreshQueued = win("PostMessageW", ui.window, wmRefreshPanel, 0, 0) != 0
+	}
 }
 func panelProc(h, id, w, l uintptr) uintptr {
 	if taskbarCreated != 0 && id == taskbarCreated {
@@ -567,7 +626,9 @@ func panelProc(h, id, w, l uintptr) uintptr {
 			return 0
 		}
 	case wmRefreshPanel:
-		redraw()
+		if ui.refreshQueued {
+			redraw()
+		}
 		return 0
 	case wmTray:
 		trayEvent(w, l)
@@ -575,10 +636,20 @@ func panelProc(h, id, w, l uintptr) uintptr {
 	case wmTrayRefresh:
 		syncTray()
 		return 0
+	case 0x18: // WM_SHOWWINDOW
+		if ui.window == h {
+			updateLinkTimer(w != 0)
+			if w != 0 && ui.panelDirty {
+				renderPanel()
+			}
+		}
 	case 5: // WM_SIZE, including taskbar-initiated minimization
 		if w == 1 && tray.added {
 			win("ShowWindow", h, 0)
 			return 0
+		}
+		if ui.window == h && w != 1 && win("IsWindowVisible", h) != 0 {
+			updateLinkTimer(true)
 		}
 	case 0x112: // WM_SYSCOMMAND
 		if w&0xfff0 == 0xf020 && tray.added {
@@ -633,10 +704,7 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		}
 		return 0
 	case 0x031D: // WM_CLIPBOARDUPDATE
-		select {
-		case clipboardChanged <- struct{}{}:
-		default:
-		}
+		signalClipboard()
 		return 0
 	case wmGameChanged:
 		refreshGame()
@@ -656,8 +724,17 @@ func panelProc(h, id, w, l uintptr) uintptr {
 		return 0
 	case 0x113:
 		if w == repeatTimer && connected != nil && connected.receiving {
-			if s, ok := connected.screen.(*winScreen); ok && !s.kb.tick(time.Now()) {
-				connected.cancel()
+			if s, ok := connected.screen.(*winScreen); ok {
+				now := time.Now()
+				// A stale or early WM_TIMER must not leave the initial
+				// repeat delay running for a second full period.
+				if !s.repeatDue.IsZero() && now.Before(s.repeatDue) {
+					win("KillTimer", h, repeatTimer)
+					s.repeatDue = time.Time{}
+				}
+				if !s.kb.tick(now) || s.scheduleRepeat(now) != nil {
+					connected.cancel()
+				}
 			}
 			return 0
 		}
@@ -666,7 +743,9 @@ func panelProc(h, id, w, l uintptr) uintptr {
 			if !active && connected != nil && ui.Connected && win("IsWindowVisible", ui.window) != 0 {
 				if label := linkSummary(); ui.Adapter != label {
 					ui.Adapter = label
-					redraw()
+					if ui.panel != nil {
+						updateCaption(ui.panel.adapterWord, "本机网卡   "+label)
+					}
 				}
 			}
 			return 0
@@ -684,6 +763,12 @@ func panelProc(h, id, w, l uintptr) uintptr {
 	case 0x14:
 		return 1
 	case 0x0f:
+		if ui.panelDirty && win("IsWindowVisible", h) != 0 {
+			renderPanel()
+		} else if ui.planDirty && ui.panel != nil {
+			ui.planDirty = false
+			ui.panel.layout(ui.panelState, ui.dpi)
+		}
 		var ps paintInfo
 		dc := win("BeginPaint", h, uintptr(unsafe.Pointer(&ps)))
 		if ui.panel != nil {
@@ -806,13 +891,17 @@ func runPanel(inst uintptr) error {
 	}
 	checkUpdates(false)
 	defer removeTray()
-	win("SetTimer", ui.window, 1, 6000, 0)
 	scan()
+	updateScanTimer()
 	win("ShowWindow", ui.window, 5)
 	win("UpdateWindow", ui.window)
 	win("SetFocus", ui.window)
 	var msg message
-	for int32(win("GetMessageW", uintptr(unsafe.Pointer(&msg)), 0, 0, 0)) > 0 {
+	for {
+		result, _, _ := syscall.SyscallN(getMessage.Addr(), uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
+		if int32(result) <= 0 {
+			break
+		}
 		// Never let the settings dialog interpret a remote key as a local
 		// button shortcut or text edit (including pending WM_CHAR events).
 		if active && panelKeys() && msg.id >= 0x100 && msg.id <= 0x109 &&
@@ -836,8 +925,10 @@ func runPanel(inst uintptr) error {
 		if msg.wnd != hwnd && msg.id >= 0x100 && msg.id <= 0x109 && win("IsWindowVisible", ui.window) != 0 && win("IsDialogMessageW", ui.window, uintptr(unsafe.Pointer(&msg))) != 0 {
 			continue
 		}
-		win("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
-		win("DispatchMessageW", uintptr(unsafe.Pointer(&msg)))
+		if msg.id >= 0x100 && msg.id <= 0x109 {
+			win("TranslateMessage", uintptr(unsafe.Pointer(&msg)))
+		}
+		syscall.SyscallN(dispatchMessage.Addr(), uintptr(unsafe.Pointer(&msg)))
 	}
 	return nil
 }

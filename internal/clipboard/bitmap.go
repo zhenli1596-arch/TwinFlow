@@ -80,11 +80,40 @@ func PNGToDIB(b []byte) []byte {
 	for i, v := range []int{40, w, h, 32<<16 | 1, 0, w * h * 4} {
 		le.PutUint32(out[i*4:], uint32(v))
 	}
+	// Avoid boxing a color.Color for every pixel. Common 8-bit screenshots
+	// can go straight from their source rows to the bottom-up BGRX bitmap.
+	rgba, _ := img.(*image.RGBA)
+	nrgba, _ := img.(*image.NRGBA)
+	wide, _ := img.(image.RGBA64Image)
 	for y := 0; y < h; y++ {
-		d := out[40+(h-1-y)*w*4:]
-		for x := 0; x < w; x++ {
-			r, g, b, _ := img.At(x, y).RGBA()
-			d[0], d[1], d[2], d[3] = byte(b>>8), byte(g>>8), byte(r>>8), 255
+		start := 40 + (h-1-y)*w*4
+		d := out[start : start+w*4]
+		if rgba != nil || nrgba != nil {
+			var row []byte
+			if rgba != nil {
+				row = rgba.Pix[y*rgba.Stride:][:len(d)]
+			} else {
+				row = nrgba.Pix[y*nrgba.Stride:][:len(d)]
+			}
+			for i := 0; i < len(d); i += 4 {
+				if nrgba != nil && row[i+3] != 255 {
+					// Retain Go's exact premultiplication and rounding.
+					r, g, b, _ := nrgba.NRGBAAt(i/4, y).RGBA()
+					d[i], d[i+1], d[i+2], d[i+3] = byte(b>>8), byte(g>>8), byte(r>>8), 255
+				} else {
+					d[i], d[i+1], d[i+2], d[i+3] = row[i+2], row[i+1], row[i], 255
+				}
+			}
+			continue
+		}
+		for x := range w {
+			if wide != nil {
+				c := wide.RGBA64At(x, y)
+				d[0], d[1], d[2], d[3] = byte(c.B>>8), byte(c.G>>8), byte(c.R>>8), 255
+			} else {
+				r, g, b, _ := img.At(x, y).RGBA()
+				d[0], d[1], d[2], d[3] = byte(b>>8), byte(g>>8), byte(r>>8), 255
+			}
 			d = d[4:]
 		}
 	}

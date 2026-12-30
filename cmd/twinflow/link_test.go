@@ -116,6 +116,70 @@ func TestEdgeHeights(t *testing.T) {
 	}
 }
 
+func TestKeyboardRollover(t *testing.T) {
+	var in inputs
+	for _, k := range []byte{115, 64, 229, 4, 63, 75, 5, 65} {
+		in.usage(k, true)
+	}
+	if got := in.keyboardReport(); got != (frame{keyboard, 32, 0, 1, 1, 1, 1, 1, 1}) {
+		t.Fatal("rollover", got)
+	}
+	want := frame{keyboard, 32, 0, 4, 5, 63, 64, 65, 115}
+	if got, ok := in.usage(75, false); !ok || got != want {
+		t.Fatal("release order", got)
+	}
+	if got, ok := in.usage(64, true); !ok || got != want {
+		t.Fatal("duplicate make", got)
+	}
+	for _, k := range []byte{3, 116, 127, 128, 223, 232, 255} {
+		if _, ok := in.usage(k, true); ok || in.keyboardReport() != want {
+			t.Fatal("accepted unsupported usage", k)
+		}
+	}
+}
+func TestWheelRemainderInMotion(t *testing.T) {
+	var in inputs
+	if p := in.move(0, 0, 0xc01, 120*128+10); p[1] != 1 || p[6] != 127 || p[7] != 127 {
+		t.Fatal(p)
+	}
+	if p := in.move(-20, 22, 0, 0); p[1] != 1 || p[6] != 1 || p[7] != 1 || in.wheel != 10 || in.pan != 10 {
+		t.Fatal(p)
+	}
+	if p := in.move(0, 0, 0xc02, -130); p[1] != 0 || p[6] != 255 || p[7] != 255 || in.wheel != 0 || in.pan != 0 {
+		t.Fatal(p)
+	}
+}
+func TestHandoffWatch(t *testing.T) {
+	var in inputs
+	for _, held := range []inputs{{buttons: 1}, {mods: 32}, {keys: [2]uint64{1 << 4, 0}}, {keys: [2]uint64{0, 1 << 51}}} {
+		for range 1000 {
+			if held.slowWatch() {
+				t.Fatal("reduced confirmation cadence during hold")
+			}
+		}
+	}
+	count := 0
+	for ms, step := heldInterval, heldInterval; ms <= 60000; ms += step {
+		count++
+		if in.slowWatch() {
+			step = restInterval
+		}
+	}
+	if count != 248 || !in.resumeWatch() || in.resumeWatch() {
+		t.Fatal("idle budget or first input", count)
+	}
+	for range 1000 {
+		for range quietAfter - 1 {
+			if in.slowWatch() {
+				t.Fatal("activity slowed too early")
+			}
+		}
+		if in.resumeWatch() {
+			t.Fatal("unnecessary timer reset")
+		}
+	}
+}
+
 func TestHeldKeyState(t *testing.T) {
 	for _, tc := range []struct {
 		scan, flags uint16

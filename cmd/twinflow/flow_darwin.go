@@ -185,7 +185,7 @@ func startShare(id C.int, addr *C.char) {
 func searchPeers(id C.int) {
 	go func() {
 		var items []string
-		for _, d := range discover(bond{}) {
+		for _, d := range discover(context.Background(), bond{}) {
 			items = append(items, d.Address+" "+d.Name)
 		}
 		list := C.CString(strings.Join(items, "\n"))
@@ -257,6 +257,7 @@ func quartzPoint(x, y int) uint64 {
 	return uint64(uint32(x)) | uint64(uint32(y))<<32
 }
 func (q quartz) enter(l landing) error {
+	signalClipboard()
 	if l.absolute != nil {
 		return q.post(9, quartzPoint(l.absolute.pixels()))
 	}
@@ -280,16 +281,31 @@ func (q quartz) edge(dx, dy int16) int {
 	motion := uint64(uint16(dx)) | uint64(uint16(dy))<<16
 	return int(C.deliver(C.int(q), 2, C.uint64_t(motion)))
 }
-func (q quartz) reset() error { return q.post(0, 0) }
+
+var macCopyHeld bool
+
+func (q quartz) reset() error {
+	macCopyHeld = false
+	signalClipboard()
+	return q.post(0, 0)
+}
 func (q quartz) report(key bool, b []byte) error {
 	var a [8]byte
 	copy(a[:], b)
 	if key {
+		// An already forwarded Ctrl/Command+C or X may change the
+		// pasteboard. Ignore the repeated held-key confirmations.
+		copyDown := a[0]&0x99 != 0 && (bytes.IndexByte(a[2:], 6) >= 0 || bytes.IndexByte(a[2:], 27) >= 0)
+		if copyDown && !macCopyHeld {
+			signalClipboard()
+		}
+		macCopyHeld = copyDown
 		return q.post(4, le.Uint64(a[:]))
 	}
 	return q.post(3, le.Uint64(a[:]))
 }
 func (q quartz) home(l landing) {
+	signalClipboard()
 	if l.absolute != nil {
 		_ = q.post(10, quartzPoint(l.absolute.pixels()))
 		return
@@ -297,14 +313,8 @@ func (q quartz) home(l landing) {
 	_ = q.post(5, l.packed())
 }
 func (q quartz) placed(side edgeSide) { _ = q.post(6, uint64(side)) }
-func (q quartz) pauseChanged() {
-	var game uint64
-	if connected != nil && connected.control.game {
-		game = 1
-	}
-	_ = q.post(11, game)
-}
-func (q quartz) inputReleased() bool { return C.inputReleased() != 0 }
+func (q quartz) pauseChanged()        { _ = q.post(11, 0) }
+func (q quartz) inputReleased() bool  { return C.inputReleased() != 0 }
 func (q quartz) scrollPixels(v, h int16) error {
 	return q.post(7, uint64(uint16(v))|uint64(uint16(h))<<16)
 }
@@ -352,7 +362,9 @@ func macForward(kind, a, b C.int) {
 	var f frame
 	switch int(kind) {
 	case 1:
+		signalClipboard()
 		macState = inputs{}
+		C.controlClock(heldInterval)
 		f = position(enter, int(a))
 	case 2:
 		macState = inputs{}
@@ -376,6 +388,10 @@ func macForward(kind, a, b C.int) {
 			return
 		}
 	case 7:
+		if macState.slowWatch() {
+			C.controlClock(restInterval)
+			return
+		}
 		f = macState.keyboardReport()
 		if f[3] < 4 {
 			return
@@ -385,6 +401,9 @@ func macForward(kind, a, b C.int) {
 		le.PutUint16(f[3:], uint16(min(32767, max(-32767, int(b)))))
 	default:
 		return
+	}
+	if kind != 7 && macState.resumeWatch() {
+		C.controlClock(heldInterval)
 	}
 	l.local(f)
 }
@@ -619,7 +638,8 @@ func writePreview(a arrangement, g diagram, out *C.LayoutPreview) C.int {
 	return 1
 }
 
-func clipNotified() bool { return false }
+func clipNotified() bool  { return false }
+func clipboardIdle() bool { return C.clipboardIdle() != 0 }
 
 //export connectionLabel
 func connectionLabel() *C.char { return C.CString(linkSummary()) }

@@ -15,10 +15,11 @@ import (
 	"unsafe"
 )
 
-var kernel = syscall.NewLazyDLL("kernel32.dll")
+var kernel = winLibrary{LazyDLL: syscall.NewLazyDLL("kernel32.dll")}
 var moveBytes = kernel.NewProc("RtlMoveMemory")
 
-func mem(name string, a ...uintptr) uintptr { v, _, _ := kernel.NewProc(name).Call(a...); return v }
+//go:uintptrescapes
+func mem(name string, a ...uintptr) uintptr { v, _, _ := kernel.proc(name).Call(a...); return v }
 func clipVersion() int64                    { return int64(win("GetClipboardSequenceNumber")) }
 func loadClip(format uintptr) []byte {
 	h := win("GetClipboardData", format)
@@ -191,7 +192,8 @@ func protect(data []byte, seal bool) ([]byte, error) {
 
 var clipboardListener atomic.Bool
 
-func clipNotified() bool { return clipboardListener.Load() }
+func clipNotified() bool  { return clipboardListener.Load() }
+func clipboardIdle() bool { return false }
 
 // Called with the goroutine pinned. Do not overwrite a new copy while
 // waiting for another process to release its clipboard lock.

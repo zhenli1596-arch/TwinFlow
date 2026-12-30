@@ -90,13 +90,23 @@ func (kb *pcKeyboard) update(b []byte, now time.Time) error {
 	kb.confirmed = now
 	return err
 }
+func (kb *pcKeyboard) nextRepeat(now time.Time) time.Time {
+	if kb.repeat == 0 || now.Sub(kb.confirmed) > 150*time.Millisecond {
+		return time.Time{}
+	}
+	return kb.due
+}
+
 func (kb *pcKeyboard) tick(now time.Time) bool {
-	k := kb.repeat
-	if k == 0 || now.Before(kb.due) || now.Sub(kb.confirmed) > 150*time.Millisecond {
+	if due := kb.nextRepeat(now); due.IsZero() || now.Before(due) {
 		return true
 	}
-	kb.due = now.Add(kb.step)
-	return kb.key(pcCodes[k], true)
+	// A late timer must not accumulate drift or replay missed characters.
+	kb.due = kb.due.Add(kb.step)
+	if !kb.due.After(now) {
+		kb.due = now.Add(kb.step)
+	}
+	return kb.key(pcCodes[kb.repeat], true)
 }
 
 // Absolute coordinates keep the motion used for edge detection identical

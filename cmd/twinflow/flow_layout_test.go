@@ -95,13 +95,13 @@ func TestSharedEdge(t *testing.T) {
 		x, y := s.opposite().point(n-150, 3, 1920, 1080)
 		ex, ey := s.opposite().point(n-150, 0, 1920, 1080)
 		path := traversal{at: vector{float64(x), float64(y)}}
-		if _, back := path.advance(a, (ex-x)*2, (ey-y)*2, 0); back {
+		if _, back := path.advance(&a, (ex-x)*2, (ey-y)*2, 0); back {
 			t.Fatal("clamped non-overlap", s)
 		}
 		x, y = s.opposite().point(300, 3, 1920, 1080)
 		path.at = vector{float64(x), float64(y)}
 		ex, ey = s.opposite().point(300, 0, 1920, 1080)
-		if _, back := path.advance(a, (ex-x)*2, (ey-y)*2, 1); back {
+		if _, back := path.advance(&a, (ex-x)*2, (ey-y)*2, 1); back {
 			t.Fatal("drag crossed seam", s)
 		}
 	}

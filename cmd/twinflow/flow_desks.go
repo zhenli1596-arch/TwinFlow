@@ -205,6 +205,13 @@ func (m *deskMap) advance(t *traversal, dx, dy, gain int, buttons byte) (landing
 	for n := 0; idx >= 0 && n < len(m.peer.native)+3; n++ {
 		r := m.peer.native[idx]
 		end := vector{t.at.x + move.x, t.at.y + move.y}
+		// Keep exact edge hits and subpixel transitions on the seam path.
+		// A segment ending inside the same rectangle cannot cross a seam.
+		if end.x > float64(r.Min.X) && end.x < float64(r.Max.X-1) &&
+			end.y > float64(r.Min.Y) && end.y < float64(r.Max.Y-1) {
+			t.at = end
+			break
+		}
 		var side edgeSide
 		fraction := 1.
 		for s := leftEdge; s <= bottomEdge; s++ {

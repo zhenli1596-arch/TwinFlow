@@ -48,11 +48,15 @@ var network *peerRun
 var connected *peerLink
 
 func (a *peerRun) ui(f func()) {
-	a.enqueue(func() {
+	a.enqueue(a.guarded(f))
+}
+
+func (a *peerRun) guarded(f func()) func() {
+	return func() {
 		if network == a && a.ctx.Err() == nil && !a.parked.Load() {
 			f()
 		}
-	})
+	}
 }
 func endLink() {
 	if connected == nil {
@@ -132,8 +136,11 @@ func (a *peerRun) watch(target string) {
 			addr := target
 			if len(b.Key) > 0 && addr == "" {
 				addr = b.Address
-				if found := discover(b); len(found) > 0 {
+				if found := discover(a.ctx, b); len(found) > 0 {
 					addr = found[0].Address
+				}
+				if a.ctx.Err() != nil || a.parked.Load() {
+					return
 				}
 			}
 			r = openSession(a.ctx, b, addr, a.ask)
@@ -179,6 +186,8 @@ func (a *peerRun) watch(target string) {
 func (a *peerRun) listen(b bond) connectionResult {
 	ctx, cancel := context.WithCancel(a.ctx)
 	defer cancel()
+	changes, stopWatch := adapterChanges()
+	defer stopWatch()
 	nets := targets()
 	if len(nets) == 0 {
 		if physicalOnly() {
@@ -213,7 +222,7 @@ func (a *peerRun) listen(b bond) connectionResult {
 	announceCtx, stopAnnounce := context.WithCancel(ctx)
 	defer stopAnnounce()
 	go announce(announceCtx, b, listening)
-	tick := time.NewTicker(3 * time.Second)
+	tick := time.NewTicker(adapterAudit(changes))
 	defer tick.Stop()
 	var deadline <-chan time.Time
 	for ctx.Err() == nil {
@@ -224,11 +233,14 @@ func (a *peerRun) listen(b bond) connectionResult {
 		case <-deadline:
 			return connectionResult{err: errors.New("等待对方重新连接…")}
 		case <-tick.C:
+		case <-changes:
+		case in = <-incoming:
+		}
+		if in.raw == nil && in.err == nil {
 			if deadline == nil && !slices.EqualFunc(nets, targets(), lanAdapter.same) {
 				return connectionResult{err: errNoLAN}
 			}
 			continue
-		case in = <-incoming:
 		}
 		if in.err != nil {
 			return connectionResult{err: in.err}
@@ -280,11 +292,12 @@ const streamFeature = 8
 const originFeature = 16
 const pauseFeature = 32
 const wakeFeature = 64
+const sharedRTTFeature = 128
 
-type layoutSupport struct{ seamless, calibratable, screens, extended, origins, pause, wake bool }
+type layoutSupport struct{ seamless, calibratable, screens, extended, origins, pause, wake, sharedRTT bool }
 
 func greet(os platform, b bond, port int) frame {
-	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature | screensFeature | streamFeature | originFeature | pauseFeature | wakeFeature}
+	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature | screensFeature | streamFeature | originFeature | pauseFeature | wakeFeature | sharedRTTFeature}
 	if port >= 1024 {
 		le.PutUint16(f[1:], uint16(port))
 		f[3] = clipProtocol
@@ -360,6 +373,7 @@ func negotiatePeer(ctx context.Context, r connectionResult, server bool, os plat
 	seamless := other[8]&layoutFeature != 0
 	support := layoutSupport{seamless: seamless, calibratable: seamless && other[8]&sizeFeature != 0}
 	support.extended = other[8]&streamFeature != 0
+	support.sharedRTT = support.extended && other[8]&sharedRTTFeature != 0
 	support.screens = support.calibratable && other[8]&screensFeature != 0
 	support.origins = support.screens && other[8]&originFeature != 0
 	support.pause = other[8]&pauseFeature != 0
@@ -396,24 +410,33 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 	defer c.NetConn().Close()
 	defer context.AfterFunc(ctx, func() { c.NetConn().Close() })()
 	nic := r.nic
+	changes, stopWatch := adapterChanges()
 	if !nic.IP.Equal(c.LocalAddr().(*net.TCPAddr).IP) || !nic.current() {
+		stopWatch()
 		return errNoLAN
 	}
 	normal, stopNormal := context.WithCancel(ctx)
 	defer stopNormal()
 	go func() {
-		tick := time.NewTicker(3 * time.Second)
+		defer stopWatch()
+		tick := time.NewTicker(adapterPoll)
 		defer tick.Stop()
+		lastAudit := time.Now()
 		for {
 			select {
 			case <-normal.Done():
 				return
-			case <-tick.C:
-				if !nic.current() {
-					cancel()
-					return
+			case <-changes:
+			case now := <-tick.C:
+				if changes != nil && now.Sub(lastAudit) < adapterAudit(changes) && nic.stillBound() {
+					continue
 				}
 			}
+			if !nic.current() {
+				cancel()
+				return
+			}
+			lastAudit = time.Now()
 		}
 	}()
 	var listener *net.TCPListener
@@ -441,6 +464,12 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 		return err
 	}
 	stream := &inputStream{wake: make(chan struct{}, 1), cancel: cancel, start: time.Now(), quiet: normal.Done()}
+	if support.sharedRTT {
+		stream.pulse = pulseEcho
+		if server {
+			stream.pulse = pulseLead
+		}
+	}
 	l := &peerLink{stream: stream, adapter: nic.label(), buttons: make(chan struct{}, 1), cancel: cancel, pairKey: rec.Key}
 	l.quiesce = func() {
 		stopNormal()
@@ -537,7 +566,7 @@ func (a *peerRun) receiveControl(ctx context.Context, l *peerLink, c net.Conn, s
 	// One queued UI callback per burst. Drain a bounded batch to yield to
 	// local events. The last pop re-arms the empty-to-nonempty notification.
 	var drain func()
-	drain = func() {
+	drain = a.guarded(func() {
 		for range 32 {
 			f, ok, more := inbox.pop()
 			if !ok || connected != l || ctx.Err() != nil || stream.quieted() {
@@ -551,8 +580,8 @@ func (a *peerRun) receiveControl(ctx context.Context, l *peerLink, c net.Conn, s
 				return
 			}
 		}
-		go a.ui(drain)
-	}
+		go a.enqueue(drain)
+	})
 	var lastWake time.Time
 	for {
 		f, e := stream.readControl(c)
@@ -601,7 +630,7 @@ func (a *peerRun) receiveControl(ctx context.Context, l *peerLink, c net.Conn, s
 			return errors.New("接收队列已满，正在重新连接…")
 		}
 		if notify {
-			a.ui(drain)
+			a.enqueue(drain)
 		}
 	}
 }

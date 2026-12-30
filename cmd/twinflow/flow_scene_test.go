@@ -9,8 +9,32 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
+
+func TestReusedPanel(t *testing.T) {
+	var panel scene
+	for _, dpi := range []int{96, 144, 192, 120} {
+		for _, v := range []panelState{
+			{Connected: true, Trusted: true, Adapter: "Wi-Fi", Plan: previewGroups(), Clip: clipActive},
+			{Connected: true, Name: "Studio", Adapter: "Wired", Plan: previewArrangement(), Clip: clipReceiving + 31, Dark: true},
+			{Manual: true, Paused: true},
+			{Scanning: true},
+		} {
+			fresh := layout(v, dpi)
+			panel.layout(v, dpi)
+			if !slices.Equal(panel.Pixels, fresh.Pixels) || !slices.Equal(panel.Words, fresh.Words) || !slices.Equal(panel.Buttons, fresh.Buttons) ||
+				panel.clipWord != fresh.clipWord || panel.adapterWord != fresh.adapterWord {
+				t.Fatal("stale panel data", dpi)
+			}
+			if panel.clipWord < 0 || panel.Words[panel.clipWord].Text != v.Clip.message() ||
+				(v.Connected && (panel.adapterWord < 0 || panel.Words[panel.adapterWord].Text != "本机网卡   "+v.Adapter)) || (!v.Connected && panel.adapterWord != -1) {
+				t.Fatal("wrong dynamic label", dpi)
+			}
+		}
+	}
+}
 
 func TestPanel(t *testing.T) {
 	views := map[string]panelState{

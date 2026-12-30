@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"syscall"
 	"time"
 	"unsafe"
 )
@@ -16,8 +17,11 @@ type winInput struct {
 	payload [32]byte
 }
 
+var sendInput = user.proc("SendInput")
+
 func (i *winInput) send() bool {
-	return win("SendInput", 1, uintptr(unsafe.Pointer(i)), unsafe.Sizeof(*i)) == 1
+	n, _, _ := syscall.SyscallN(sendInput.Addr(), 1, uintptr(unsafe.Pointer(i)), unsafe.Sizeof(*i))
+	return n == 1
 }
 func pcPress(scan pcScan, down bool) bool {
 	in := winInput{kind: 1}
@@ -43,8 +47,9 @@ func pcPointer(flags uint32, x, y, data int) bool {
 }
 
 type winScreen struct {
-	kb    pcKeyboard
-	mouse pcMouse
+	kb        pcKeyboard
+	repeatDue time.Time
+	mouse     pcMouse
 }
 
 const repeatTimer = 2
@@ -56,6 +61,7 @@ func (s *winScreen) placed(side edgeSide) {
 	if connected != nil {
 		ui.Plan = connected.arrangement
 		ui.Crossing = connected.control.mode()
+		s.syncInput()
 	}
 	ui.rec.Side = side
 	ui.Status = "向" + side.label() + "移出相邻边缘可控制对方，移回或按 F12 返回。"
@@ -74,15 +80,20 @@ func (s *winScreen) placed(side edgeSide) {
 	redraw()
 }
 func (s *winScreen) inputReleased() bool { return inputReleased() }
+
+// Pause also covers manual and peer requests. Layout and game changes
+// have independent notifications and can resume without raw mouse traffic.
+func (s *winScreen) syncInput() {
+	suspended := connected.control.paused() || connected.blockedLayout()
+	if suspended && monitoring {
+		stopInputMonitor()
+	} else if !suspended && !monitoring && !register(false) {
+		connected.cancel()
+	}
+}
 func (s *winScreen) pauseChanged() {
 	armed = false
-	// The foreground watcher needs no mouse/keyboard subscription.
-	if connected.control.game && monitoring {
-		stopInputMonitor()
-	} else if !connected.control.game && !monitoring && !register(false) {
-		connected.cancel()
-		return
-	}
+	s.syncInput()
 	ui.Crossing = connected.control.mode()
 	ui.PeerLocked = connected.wake.peerLocked
 	if ui.PeerLocked {
@@ -90,9 +101,7 @@ func (s *winScreen) pauseChanged() {
 		ui.Calibrating = false
 		ui.Plan = connected.arrangement
 		ui.Adapter = linkSummary()
-		if connected.watch.probe == nil {
-			win("KillTimer", ui.window, linkTimer)
-		}
+		updateLinkTimer(win("IsWindowVisible", ui.window) != 0)
 	}
 	queuePanelRefresh()
 }
@@ -152,20 +161,36 @@ func (s *winScreen) scrollPixels(v, h int16) error {
 }
 func (s *winScreen) report(key bool, b []byte) error {
 	if key {
-		prev := s.kb.repeat
-		err := s.kb.update(b, time.Now())
-		if prev == 0 && s.kb.repeat != 0 && win("SetTimer", ui.window, repeatTimer, 12, 0) == 0 {
-			return errors.New("键盘计时器不可用")
+		now := time.Now()
+		if err := s.kb.update(b, now); err != nil {
+			return err
 		}
-		if prev != 0 && s.kb.repeat == 0 {
-			win("KillTimer", ui.window, repeatTimer)
-		}
-		return err
+		return s.scheduleRepeat(now)
 	}
 	return s.mouse.update(b)
 }
+
+// Wait for the actual key deadline instead of waking throughout the
+// initial delay. Held-key confirmations do not reset a pending timer.
+func (s *winScreen) scheduleRepeat(now time.Time) error {
+	due := s.kb.nextRepeat(now)
+	if due == s.repeatDue {
+		return nil
+	}
+	if due.IsZero() {
+		win("KillTimer", ui.window, repeatTimer)
+	} else {
+		ms := max(1, (due.Sub(now)+time.Millisecond-1)/time.Millisecond)
+		if win("SetTimer", ui.window, repeatTimer, uintptr(ms), 0) == 0 {
+			return errors.New("键盘计时器不可用")
+		}
+	}
+	s.repeatDue = due
+	return nil
+}
 func (s *winScreen) reset() error {
 	win("KillTimer", ui.window, repeatTimer)
+	s.repeatDue = time.Time{}
 	armed = false
 	ui.Receiving = false
 	if s.kb.key == nil {

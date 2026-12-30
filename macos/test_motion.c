@@ -28,10 +28,36 @@ static int burst(double interval,double smooth,int hz,int *during) {
     return total+coast(&a,t,44,smooth,hz);
 }
 
+// Compare every tick, including a fast second input, reversal, horizontal
+// sign inversion and the final pixel of a very slow coast.
+static int checkSchedule(int unit,double smooth,int pattern,int *original) {
+    Axis old={0},next={0};
+    int due=0,calls=0,baseline=0;
+    for(int i=0;i<240;i++){
+        int input=i==0?1:0;
+        if(pattern==1 && i>0 && i<=18 && i%3==0)input=2;
+        if(pattern==2 && (i==17||i==36))input=-1;
+        double t=1+(double)i/120;
+        if(!input&&old.velocity)baseline++;
+        int expected=scrollStep(&old,input,t,unit,smooth);
+        int actual=0;
+        if(input||(next.velocity&&i>=due)){
+            if(!input)calls++;
+            actual=scrollStep(&next,input,t,unit,smooth);
+            due=i+coastTicks(&next,unit,smooth);
+        }
+        assert(expected==actual);
+    }
+    assert(!old.velocity&&!next.velocity&&calls<=baseline);
+    if(original)*original=baseline;
+    return calls;
+}
+
 int main(void) {
     for(int percent=0;percent<=100;percent++){
         double smooth=percent/100.;
         for(int unit=5;unit<=150;unit+=5){
+            for(int i=0;i<3;i++)checkSchedule(i==2?-unit:unit,smooth,i,NULL);
             Axis a={0};
             int first=scrollStep(&a,1,1,unit,smooth);
             assert(first>0 && first<=unit);
@@ -40,6 +66,10 @@ int main(void) {
             assert(-first+coast(&a,4,-unit,smooth,60)==-unit);
         }
     }
+    int original;
+    int scheduled=checkSchedule(44,.6,0,&original);
+    printf("Single wheel notch, 44 px at 60%%: %d -> %d timer callbacks\n",original,scheduled);
+    assert(scheduled<original/2);
     Axis a={0};
     int first=scrollStep(&a,1,1,44,.6);
     scrollStep(&a,1,1.02,44,.6);

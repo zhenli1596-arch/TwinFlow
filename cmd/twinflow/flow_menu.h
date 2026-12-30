@@ -4,10 +4,14 @@
     char *raw=connectionLabel();
     NSString *label=[NSString stringWithUTF8String:raw];free(raw);
     if(linked&&window.visible){
-        adapterInfo.stringValue=[@"本机网卡   " stringByAppendingString:label];
-        adapterInfo.toolTip=adapterInfo.stringValue;
+        NSString *next=[@"本机网卡   " stringByAppendingString:label];
+        if(![adapterInfo.stringValue isEqual:next]){
+            adapterInfo.stringValue=next;
+            adapterInfo.toolTip=next;
+        }
     }
-    if(linkItem)linkItem.title=linked?label:connectionState.stringValue;
+    NSString *title=linked?label:connectionState.stringValue;
+    if(linkItem&&![linkItem.title isEqual:title])linkItem.title=title;
 }
 - (void)menuDidClose:(NSMenu*)menu {linkItem=nil;}
 - (void)toggleGameMode:(id)sender {
