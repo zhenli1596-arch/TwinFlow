@@ -6,7 +6,39 @@ import (
 	"net"
 	"testing"
 	"time"
+	"unsafe"
 )
+
+func TestRawInputPacket(t *testing.T) {
+	var p rawInputPacket
+	if unsafe.Alignof(p) < 4 || uintptr(unsafe.Pointer(&p))%4 != 0 {
+		t.Fatal("GetRawInputData requires DWORD alignment")
+	}
+	const header = 8 + 2*unsafe.Sizeof(uintptr(0))
+	if unsafe.Sizeof(p.header) != header || unsafe.Offsetof(p.body) != header || unsafe.Sizeof(p) != header+104 {
+		t.Fatal("RAWINPUTHEADER and payload must be contiguous")
+	}
+	// Simulate Win32 writing the memory by offset, independently of the fields.
+	buf := unsafe.Slice((*byte)(unsafe.Pointer(&p)), unsafe.Sizeof(p))
+	le.PutUint32(buf[4:], uint32(header+24))
+	le.PutUint32(buf[header+12:], 0xffffffed) // -19, towards the left edge
+	le.PutUint32(buf[header+16:], 7)
+	if x, y, ok := p.relativeMove(); !ok || x != -19 || y != 7 {
+		t.Fatalf("mouse delta (%d, %d), valid=%v", x, y, ok)
+	}
+	buf[header] = 1
+	if _, _, ok := p.relativeMove(); ok {
+		t.Fatal("absolute movement accepted")
+	}
+	buf[header], buf[0], buf[8] = 0, 1, 1
+	if _, _, ok := p.relativeMove(); ok || !p.foregroundKey() {
+		t.Fatal("keyboard report misclassified")
+	}
+	buf[header-unsafe.Sizeof(uintptr(0))] = 1
+	if p.foregroundKey() {
+		t.Fatal("background keyboard report accepted")
+	}
+}
 
 type mock struct {
 	y              uint16

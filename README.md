@@ -1,10 +1,10 @@
-# TwinFlow 0.16.0 正式版
+# TwinFlow 0.16.1 正式版
 
 [使用说明](macos/TwinFlow-使用说明.txt) · [构建与离线测试](#构建与离线测试)
 
 ## 获取和更新
 
-**建议两端都更新到 0.16.0**。本版减少后台唤醒和网络积压，改进连续拖动、滚轮滑行以及截图和文件夹同步。已有配对、屏幕排列、游戏模式和剪贴板选择会保留。与旧版本相连时自动沿用原来的心跳方式。
+**请将 Windows 更新到 0.16.1**。修复 0.16.0 中 Windows 可能无法读取鼠标移动、导致指针卡在屏幕边缘的问题。Mac 已装 0.16.0 时可以继续使用。无需重新配对，屏幕排列、游戏模式和剪贴板设置均会保留。
 
 [GitHub Releases](https://github.com/zhenli1596-arch/TwinFlow/releases/latest) 提供已发布的版本。请确认两端版本支持双向控制。Mac 将 mac.zip 中的 TwinFlow.app 放入「应用程序」后打开，Windows 解压 TwinFlow-Windows.zip 后运行 TwinFlow.exe。请放在当前用户可写的位置。Mac 使用本地临时签名，Windows 程序未签名。
 

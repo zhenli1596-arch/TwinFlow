@@ -257,20 +257,21 @@ func raw(handle uintptr) {
 	if !monitoring {
 		return
 	}
-	var b [128]byte
-	size := uint32(len(b))
-	n, _, _ := syscall.SyscallN(getRawInputData.Addr(), handle, 0x10000003, uintptr(unsafe.Pointer(&b)), uintptr(unsafe.Pointer(&size)), 24)
-	if n > 128 || n < 40 {
+	var packet rawInputPacket
+	const headerSize = unsafe.Sizeof(packet.header)
+	size := uint32(unsafe.Sizeof(packet))
+	n, _, _ := syscall.SyscallN(getRawInputData.Addr(), handle, 0x10000003, uintptr(unsafe.Pointer(&packet)), uintptr(unsafe.Pointer(&size)), headerSize)
+	if n > unsafe.Sizeof(packet) || n < headerSize+16 {
 		return
 	}
-	d := b[24:]
-	if le.Uint32(b[:]) == 1 {
+	d := packet.body[:]
+	if packet.header.kind == 1 {
 		if !active {
 			return
 		}
 		if route != nil {
 			// Require foreground physical input from a keyboard device.
-			if route.panelKeys() && le.Uint64(b[8:]) != 0 && b[16] == 0 {
+			if route.panelKeys() && packet.foregroundKey() {
 				route.rawKey([16]byte(d))
 			}
 			return
@@ -284,10 +285,13 @@ func raw(handle uintptr) {
 		}
 		return
 	}
-	if le.Uint32(b[:]) != 0 || n < 48 || le.Uint16(d)&1 != 0 {
+	if n < headerSize+24 {
 		return
 	}
-	x, y := int(int32(le.Uint32(d[12:]))), int(int32(le.Uint32(d[16:])))
+	x, y, relative := packet.relativeMove()
+	if !relative {
+		return
+	}
 	if !active {
 		if route != nil && route.blocked(x, y, le.Uint16(d[4:]), le.Uint32(d[20:])) {
 			return

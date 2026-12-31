@@ -2,6 +2,31 @@ package main
 
 import "math/bits"
 
+// GetRawInputData requires a DWORD-aligned destination. A local [128]byte
+// can start at any stack byte. The native RAWINPUTHEADER also gives the
+// entire packet pointer alignment, including after compiler inlining.
+type rawInputHeader struct {
+	kind, size   uint32
+	device, code uintptr
+}
+
+type rawInputPacket struct {
+	header rawInputHeader
+	body   [104]byte
+}
+
+func (r *rawInputPacket) foregroundKey() bool {
+	return r.header.kind == 1 && r.header.device != 0 && byte(r.header.code) == 0
+}
+
+func (r *rawInputPacket) relativeMove() (dx, dy int, ok bool) {
+	b := r.body[:]
+	if r.header.kind != 0 || le.Uint16(b)&1 != 0 {
+		return 0, 0, false
+	}
+	return int(int32(le.Uint32(b[12:]))), int(int32(le.Uint32(b[16:]))), true
+}
+
 // Physical PC set-1 scan codes to USB HID Keyboard/Keypad usage IDs.
 // Text composition and keyboard layout stay on the receiving OS.
 var normal = [128]byte{
