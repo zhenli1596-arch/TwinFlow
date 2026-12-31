@@ -15,6 +15,7 @@ int showUpdate(const char *text,int confirm);
 void finishUpdate(void);
 void enqueueUI(void);
 void lightLockedDisplay(void);
+int acceptLockInput(void);
 int inputReleased(void);
 void controlClock(int milliseconds);
 int gameFrontPID(void);

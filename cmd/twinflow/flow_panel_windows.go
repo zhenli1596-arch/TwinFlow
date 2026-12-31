@@ -278,6 +278,7 @@ func watchWindows(addr string) {
 			ui.Scanning = false
 			ui.Connected = true
 			ui.PeerLocked = false
+			ui.LockInput, ui.LockDeclined = false, false
 			updateScanTimer()
 			ui.AllowWake = connected.wakeAllowed()
 			ui.Adapter = connected.adapter
@@ -300,6 +301,7 @@ func watchWindows(addr string) {
 			ui.Plan = arrangement{}
 			ui.Connected = false
 			ui.PeerLocked = false
+			ui.LockInput, ui.LockDeclined = false, false
 			ui.Adapter = ""
 			updateLinkTimer(false)
 			ui.Receiving = false

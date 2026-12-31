@@ -32,7 +32,7 @@ const (
 func (q *inputQueue) push(p frame) (notify, ok bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	switch p[0] {
+	switch p[0] &^ lockTag {
 	case mouse:
 		q.dragging = p[1] != 0
 	case leave, enter, enterAt:
@@ -40,7 +40,7 @@ func (q *inputQueue) push(p frame) (notify, ok bool) {
 	case pointerAt:
 		if q.count > 0 && !q.dragging {
 			prev := &q.buf[(q.first+q.count-1)%len(q.buf)]
-			if prev[0] == pointerAt {
+			if prev[0] == p[0] {
 				*prev = p
 				return false, true
 			}
@@ -60,6 +60,9 @@ func (q *inputQueue) pop() (p frame, ok, more bool) {
 		return frame{}, false, false
 	}
 	p = q.buf[q.first]
+	if p[0] == lockTag|keyboard {
+		q.buf[q.first] = frame{}
+	}
 	q.first = (q.first + 1) % len(q.buf)
 	q.count--
 	return p, true, q.count > 0
@@ -73,6 +76,9 @@ func (q *inputQueue) take(dst *[burstFrames * frameBytes]byte) (size int, more b
 	n := min(q.count, burstFrames)
 	for range n {
 		copy(dst[size:], q.buf[q.first][:])
+		if q.buf[q.first][0] == lockTag|keyboard {
+			q.buf[q.first] = frame{}
+		}
 		size += frameBytes
 		q.first = (q.first + 1) % len(q.buf)
 	}
@@ -99,6 +105,7 @@ type inputStream struct {
 	rtt       atomic.Int64
 	quiet     <-chan struct{}
 	receipt   atomic.Bool
+	lockInput atomic.Bool
 	pulse     pulseRole
 	// Only the control reader accesses these, including on fragmented TLS reads.
 	readBuf  [burstFrames * frameBytes]byte
@@ -117,6 +124,13 @@ func (s *inputStream) quieted() bool {
 
 func standbyFrame(p frame) bool {
 	return p == (frame{wakeStandby}) || p == (frame{wakeRequest}) || p == (frame{wakeReceipt})
+}
+
+func (s *inputStream) allowedInStandby(p frame) bool {
+	if s.lockInput.Load() {
+		return p == (frame{lockStandby}) || lockFrame(p)
+	}
+	return standbyFrame(p)
 }
 
 // The transition is one-way. quiesce also clears a deadline on a read
@@ -144,12 +158,15 @@ func (s *inputStream) readControl(c net.Conn) (frame, error) {
 		s.unread = s.readBuf[:n+got]
 	}
 	p := frame(s.unread)
+	if p[0] == lockTag|keyboard {
+		clear(s.unread[:frameBytes])
+	}
 	s.unread = s.unread[frameBytes:]
 	return p, nil
 }
 
 func (s *inputStream) emit(p frame) {
-	if s.quieted() && !standbyFrame(p) {
+	if s.quieted() && !s.allowedInStandby(p) {
 		return
 	}
 	notify, ok := s.out.push(p)
@@ -263,7 +280,11 @@ func (s *inputStream) transmit(ctx context.Context, c net.Conn, extended bool) {
 			c.SetWriteDeadline(now.Add(time.Second))
 			nextWrite = now.Add(deadlineStep)
 		}
-		if n, err := c.Write(batch[:size]); err != nil || n != size {
+		n, err := c.Write(batch[:size])
+		if s.lockInput.Load() {
+			clear(batch[:size])
+		}
+		if err != nil || n != size {
 			return
 		}
 	}
@@ -275,7 +296,7 @@ func (s *inputStream) standbyOnly(data []byte) int {
 	size := 0
 	for off := 0; off < len(data); off += frameBytes {
 		p := frame(data[off:])
-		if !standbyFrame(p) {
+		if !s.allowedInStandby(p) {
 			continue
 		}
 		if p == (frame{wakeRequest}) {

@@ -85,6 +85,9 @@
     NSMenuItem *wake=add(menu,@"允许对方唤醒本机",@selector(wakeMode:));
     wake.enabled=wakeCheck.enabled;wake.state=wakeCheck.state;
     wake.toolTip=wakeCheck.toolTip;
+    NSMenuItem *login=add(menu,@"允许 Windows 控制锁屏界面",@selector(lockInputMode:));
+    login.enabled=lockInputCheck.enabled;login.state=lockInputCheck.state;
+    login.toolTip=lockInputCheck.toolTip;
     NSMenuItem *game=add(menu,@"游戏模式",@selector(toggleGameMode:));
     game.state=gameCheck.state;game.enabled=!locked&&!asleep;
     game.toolTip=gameCheck.toolTip;

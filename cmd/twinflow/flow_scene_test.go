@@ -38,15 +38,16 @@ func TestReusedPanel(t *testing.T) {
 
 func TestPanel(t *testing.T) {
 	views := map[string]panelState{
-		"game":   {PhysicalOnly: true, GameMode: true, Crossing: pausedGame, Adapter: "Wi-Fi", Plan: previewGroups(), Side: rightEdge, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipActive},
-		"locked": {PhysicalOnly: true, AllowWake: true, PeerLocked: true, Adapter: "有线 · 以太网 · 对方已锁屏", Plan: previewGroups(), Side: rightEdge, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipLocked},
-		"groups": {PhysicalOnly: true, Adapter: "有线 · 以太网", Plan: previewGroups(), Side: rightEdge, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipActive},
-		"nearby": {Name: "MacBook Pro", MyIP: "192.168.1.21", IP: "192.168.1.26", Count: 1},
-		"pair":   {Name: "MacBook Pro", Pin: "87251694", Waiting: true, Status: "数字一致再确认。确认后，两台电脑可以互相控制键盘和鼠标。"},
-		"dark":   {PhysicalOnly: true, Adapter: "有线 · 以太网", Dark: true, Side: leftEdge, Plan: previewArrangement().reverse(), Peer: macOS, Name: "Studio", IP: "192.168.1.26", Connected: true, Trusted: true, Clip: clipActive, Status: "向左移出相邻边缘可控制对方，移回或按 F12 返回。"},
-		"size":   {Plan: previewArrangement().reverse(), Side: leftEdge, Calibrating: true, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipActive},
-		"manual": {Manual: true, Paused: true, Status: "请输入对方电脑显示的局域网 IPv4。"},
-		"search": {Scanning: true},
+		"lock-input": {PhysicalOnly: true, LockInput: true, PeerLocked: true, Adapter: "有线 · 以太网 · 对方已锁屏", Plan: previewGroups(), Side: leftEdge, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipLocked},
+		"game":       {PhysicalOnly: true, GameMode: true, Crossing: pausedGame, Adapter: "Wi-Fi", Plan: previewGroups(), Side: rightEdge, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipActive},
+		"locked":     {PhysicalOnly: true, AllowWake: true, PeerLocked: true, Adapter: "有线 · 以太网 · 对方已锁屏", Plan: previewGroups(), Side: rightEdge, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipLocked},
+		"groups":     {PhysicalOnly: true, Adapter: "有线 · 以太网", Plan: previewGroups(), Side: rightEdge, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipActive},
+		"nearby":     {Name: "MacBook Pro", MyIP: "192.168.1.21", IP: "192.168.1.26", Count: 1},
+		"pair":       {Name: "MacBook Pro", Pin: "87251694", Waiting: true, Status: "数字一致再确认。确认后，两台电脑可以互相控制键盘和鼠标。"},
+		"dark":       {PhysicalOnly: true, Adapter: "有线 · 以太网", Dark: true, Side: leftEdge, Plan: previewArrangement().reverse(), Peer: macOS, Name: "Studio", IP: "192.168.1.26", Connected: true, Trusted: true, Clip: clipActive, Status: "向左移出相邻边缘可控制对方，移回或按 F12 返回。"},
+		"size":       {Plan: previewArrangement().reverse(), Side: leftEdge, Calibrating: true, Peer: macOS, Name: "Studio", Connected: true, Trusted: true, Clip: clipActive},
+		"manual":     {Manual: true, Paused: true, Status: "请输入对方电脑显示的局域网 IPv4。"},
+		"search":     {Scanning: true},
 	}
 	for name, v := range views {
 		for _, dpi := range []int{96, 120, 144, 192} {

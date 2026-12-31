@@ -54,11 +54,12 @@ static void showDirection(void){
     BOOL sleepingPeer=peerIsLocked();
     if(sleepingPeer)summary=paused?@"对方已锁屏。恢复穿屏后可请求亮屏。":@"向相接边缘继续推鼠标可点亮对方屏幕。解锁后恢复共享。";
     if(paused==3)summary=@"游戏模式已生效。穿屏和唤醒已暂停，切出游戏后自动恢复。";
+    if(lockInputSession)summary=@"本机已锁屏，剪贴板已暂停。解锁后会重新连接。";
     info.stringValue=summary;
     refreshConnection();
     statusItem.button.title=sending?@" 控制中 · F12 返回":remote?@" 对方控制中":paused==3?@" 游戏中":sleepingPeer?@" 对方已锁屏":(issue||paused)?@" 穿屏暂停":@"";
     statusItem.button.toolTip=summary;
-    networkCheck.enabled=!sending&&!remote;
+    networkCheck.enabled=!sending&&!remote&&!sessionProtected;
     layoutChoice.enabled=networkCheck.enabled&&!sleepingPeer;
     arrangeButton.enabled=layoutChoice.enabled&&(preview||canArrange());
 }
@@ -233,6 +234,7 @@ static CGEventRef onMotion(CGEventTapProxy proxy,CGEventType t,CGEventRef e,void
     }
     if(!linked||boundarySuspended||(!remote&&t!=kCGEventMouseMoved)||ownEvent(e))return e;
     if(remote){observeLocalPointer(t,e);return e;}
+    if(sessionProtected)return e;
     if(sending)return sendMotion(e);
     int dx=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaX);
     int dy=(int)CGEventGetIntegerValueField(e,kCGMouseEventDeltaY);

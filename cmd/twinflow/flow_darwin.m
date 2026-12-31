@@ -12,11 +12,13 @@
 static BOOL preview;
 static int session;
 static BOOL sharing,local,remote,sending,linked,peerMac;
+static BOOL sessionProtected,lockInputSession;
 static int side=2,armed;
 static NSString *peerName;
 static NSPopUpButton *layoutChoice;
 static NSButton *findPeer,*arrangeButton;
-static NSSwitch *networkCheck,*clip,*wakeCheck,*gameCheck;
+static NSSwitch *networkCheck,*clip,*wakeCheck,*lockInputCheck,*gameCheck;
+static NSTextField *lockInputNote;
 static NSButton *cancelClip;
 static NSTextField *deviceName,*clipInfo;
 static void refreshConnection(void);
@@ -193,7 +195,7 @@ static void keyboard(const uint8_t *b){
         if(b[i]<224 && macKey(b[i])>=0)next[b[i]]=1;
     }
     double t=now();
-    if(!peerMac){
+    if(!peerMac&&!lockInputSession){
         remoteCaps(next[57],t);
         next[57]=0;
     }
@@ -219,7 +221,7 @@ static void shortcut(int action){
     key(codes[action],false,kCGEventFlagMaskCommand);
 }
 static bool mapped(int src,int b,bool down,bool cancel){
-    if(b<2||b>4)return false;
+    if(b<2||b>4||lockInputSession)return false;
     Gesture *g=&gestures[src][b];
     if(down)*g=(Gesture){mapping[b]};
     if(!g->action)return false;
@@ -615,14 +617,29 @@ int testInput(void){
         returnHome(32768,4);
         if(sending||cursorHidden||cursorDetached||eventCount!=1||
            !CGPointEqualToPoint(recorded[0].position,target))return 38;
+        // The offline test posts no events. Exercise the same interface
+        // used by the Go receiver, including protected and expired sessions.
+        session=7;sharing=linked=sessionProtected=YES;peerMac=NO;eventCount=0;
+        if(deliver(7,1,32768)>=0||deliver(7,4,32)>=0||eventCount)return 39;
+        lockInputSession=YES;
+        if(deliver(7,1,32768)<0||deliver(7,4,32|(4<<16))<0||deliver(7,3,1)<0||
+           !remote||eventCount!=4||recorded[1].flags!=rightFlags||
+           recorded[2].type!=kCGEventKeyDown||recorded[2].flags!=rightFlags||
+           recorded[3].type!=kCGEventLeftMouseDown)return 40;
+        if(deliver(7,0,0)<0||remote||mods||buttons||held[4]||eventCount!=7||
+           recorded[4].type!=kCGEventKeyUp||recorded[5].type!=kCGEventFlagsChanged||
+           recorded[5].keyCode!=60||recorded[5].flags||recorded[6].type!=kCGEventLeftMouseUp)return 41;
+        ++session;lockInputSession=sessionProtected=NO;
+        if(deliver(7,1,32768)>=0||deliver(7,4,32)>=0||eventCount!=7)return 42;
         return 0;
     }
 }
 int deliver(int id,int op,uint64_t data){
     // Network frames and local events are serialized by the AppKit queue.
     if(!sharing||session!=id||!linked)return -1;
+    if(sessionProtected&&!lockInputSession&&op!=0&&op!=5&&op!=10)return -1;
     switch(op){
-    case 0:resetRemote();armed=0;showDirection();break;
+    case 0:resetRemote();armed=0;if(!testing)showDirection();break;
     case 1:enterScreen((uint16_t)data,(uint16_t)(data>>16));break;
     case 2:return exitHeight((int16_t)data,(int16_t)(data>>16));
     case 3:mouse((const uint8_t*)&data,false);break;
@@ -656,7 +673,7 @@ static CGEventRef intercept(CGEventTapProxy proxy,CGEventType t,CGEventRef e,voi
         if(local&&tap)CGEventTapEnable(tap,true);
         return e;
     }
-    if(!local||sending||ownEvent(e))return e;
+    if(!local||sending||sessionProtected||ownEvent(e))return e;
     if(t==kCGEventScrollWheel){
         if(!discreteWheel(e))return e;
         int v=CGEventGetIntegerValueField(e,kCGScrollWheelEventDeltaAxis1);
@@ -714,12 +731,12 @@ void clipStatus(int id,int enabled,int checked,const char *message){
     @autoreleasepool{
         NSString *s=[NSString stringWithUTF8String:message];
         dispatch_async(dispatch_get_main_queue(),^{
-            if(session==id&&sharing)setClip(enabled,checked,s);
+            if(session==id&&sharing&&!sessionProtected)setClip(enabled,checked,s);
         });
     }
 }
 long clipVersion(void){
-    __block long v;dispatch_sync(dispatch_get_main_queue(),^{v=NSPasteboard.generalPasteboard.changeCount;});return v;
+    __block long v=0;dispatch_sync(dispatch_get_main_queue(),^{if(!sessionProtected)v=NSPasteboard.generalPasteboard.changeCount;});return v;
 }
 int clipboardIdle(void){
     // Query elapsed inactivity only. No additional input tap or key capture.
@@ -777,7 +794,7 @@ static int writeBoard(NSPasteboard *pb,int kind,const void *ptr,int size){
 int clipRead(void **ptr,int *size){
     __block int kind=0;
     dispatch_sync(dispatch_get_main_queue(),^{
-        if(sharing&&linked&&!macPeerLocked()&&clip.state==NSControlStateValueOn)
+        if(sharing&&linked&&!sessionProtected&&!macPeerLocked()&&clip.state==NSControlStateValueOn)
             kind=readBoard(NSPasteboard.generalPasteboard,ptr,size);
     });
     // TIFF encoding may take several frames. Keep it off the input thread.
@@ -797,7 +814,7 @@ int clipRead(void **ptr,int *size){
 int clipWrite(int kind,void *ptr,int size){
     __block int ok=0;
     dispatch_sync(dispatch_get_main_queue(),^{
-        if(sharing&&linked&&!macPeerLocked()&&clip.state==NSControlStateValueOn)
+        if(sharing&&linked&&!sessionProtected&&!macPeerLocked()&&clip.state==NSControlStateValueOn)
             ok=writeBoard(NSPasteboard.generalPasteboard,kind,ptr,size);
     });
     return ok;
@@ -850,10 +867,12 @@ void finishUpdate(void){
 - (void)selectNearby:(NSMenuItem*)sender;
 - (void)refreshConnection;
 - (void)lightLockedDisplay;
+- (BOOL)acceptLockInput;
 - (void)selectPage:(NSInteger)page;
 @end
 static void refreshConnection(void){[(Controller*)NSApp.delegate refreshConnection];}
 void lightLockedDisplay(void){[(Controller*)NSApp.delegate lightLockedDisplay];}
+int acceptLockInput(void){return [(Controller*)NSApp.delegate acceptLockInput];}
 static void showDevices(void){[(Controller*)NSApp.delegate selectPage:0];}
 void sharingEnded(int id,const char *msg){
     if(session==id&&sharing){
@@ -1033,6 +1052,16 @@ static NSString *flowOptionKey(int i){
     }
     wakeCheck.state=on;
 }
+- (void)lockInputMode:(id)sender {
+    BOOL on=sender==lockInputCheck?lockInputCheck.state==NSControlStateValueOn:!lockInputCheck.state;
+    if(!preview&&(!lockInputCheck.enabled||remote||sending||sessionProtected||!macSetLockInput(on))){
+        lockInputCheck.state=macLockInputAllowed();
+        info.stringValue=@"请先结束互控，再用 Mac 本机键鼠修改锁屏设置。";
+        NSBeep();return;
+    }
+    lockInputCheck.state=on;
+    [self refreshConnection];
+}
 - (void)networkMode:(NSSwitch*)sender {
     BOOL on=sender.state==NSControlStateValueOn;
     if(preview)return;
@@ -1070,10 +1099,26 @@ static NSString *flowOptionKey(int i){
         displayDark=NO;
     }
 }
+- (BOOL)acceptLockInput {
+    if(!lockInputSession||!sharing||!linked||peerMac||asleep||inactive||!screenLocked)return NO;
+    if(displayDark||CGDisplayIsAsleep(CGMainDisplayID()))return NO;
+    // Use the same permitted session event API as on the desktop. Never
+    // prompt for access, inspect a login field or change the system session.
+    return CGPreflightPostEventAccess();
+}
 - (void)sessionState:(NSNotification*)n {
     NSString *name=n.name;
-    if([name isEqual:NSWorkspaceScreensDidSleepNotification]){displayDark=YES;return;}
-    if([name isEqual:NSWorkspaceScreensDidWakeNotification]){displayDark=NO;if(linked)refreshBoundaryDisplay();return;}
+    if([name isEqual:NSWorkspaceScreensDidSleepNotification]){
+        displayDark=YES;
+        if(lockInputSession)macEndLockVisit();
+        return;
+    }
+    if([name isEqual:NSWorkspaceScreensDidWakeNotification]){
+        displayDark=NO;
+        if(linked)refreshBoundaryDisplay();
+        if(lockInputSession)macResumeLockVisit();
+        return;
+    }
     if([name isEqual:NSWorkspaceWillSleepNotification])asleep=YES;
     if([name isEqual:NSWorkspaceDidWakeNotification])asleep=NO;
     if([name isEqual:@"com.apple.screenIsLocked"])screenLocked=YES;
@@ -1081,12 +1126,25 @@ static NSString *flowOptionKey(int i){
     if([name isEqual:NSWorkspaceSessionDidResignActiveNotification])inactive=YES;
     if([name isEqual:NSWorkspaceSessionDidBecomeActiveNotification])inactive=NO;
     locked=screenLocked||inactive;
+    sessionProtected=asleep||locked;
     [self refreshStatusClock];
-    if(asleep||inactive||!screenLocked)macStopParked();
+    if(asleep||inactive||!screenLocked){
+        macStopParked();
+        if(lockInputSession){
+            lockInputSession=NO;
+            sharing=NO;++session;
+        }
+    }
     if(asleep||locked){
-        if(sharing){
+        if(sharing&&!lockInputSession){
             resumeSharing=YES;
-            if(!asleep&&!inactive&&screenLocked&&macParkWake()){
+            if(!asleep&&!inactive&&screenLocked&&macParkLockInput()){
+                lockInputSession=YES;
+                closeLayoutSheet(NO);
+                memset(gestures[0],0,sizeof gestures[0]);memset(axes[0],0,sizeof axes[0]);
+                setClip(NO,0,@"解锁后恢复同步。");
+                showDirection();
+            }else if(!asleep&&!inactive&&screenLocked&&macParkWake()){
                 sharing=NO;++session;
                 setClip(NO,0,@"解锁后恢复同步。");
                 info.stringValue=@"本机已锁屏，解锁后恢复共享。";
@@ -1102,7 +1160,7 @@ static NSString *flowOptionKey(int i){
     if(linked&&gameCheck.state&&!locked&&!asleep)macCheckGame();
 }
 - (void)screenChanged:(NSNotification*)note {
-    if(linked){refreshBoundaryDisplay();refreshMacDisplay();}
+    if(linked&&!sessionProtected){refreshBoundaryDisplay();refreshMacDisplay();}
     [self gameChanged:note];
 }
 - (void)checkForUpdate:(id)sender {requestUpdate(1);}
@@ -1123,7 +1181,12 @@ static NSString *flowOptionKey(int i){
     int record=linked?1:preview?[NSProcessInfo.processInfo.arguments containsObject:@"--permission-view"]:bondState();
     BOOL paired=record!=0;
     wakeCheck.enabled=record==1&&!confirming&&!asleep&&!locked;
-    if(record!=1)wakeCheck.state=NSControlStateValueOff;
+    lockInputCheck.enabled=wakeCheck.enabled&&!sending&&!remote&&(!linked||!peerMac);
+    if(record!=1)wakeCheck.state=lockInputCheck.state=NSControlStateValueOff;
+    lockInputNote.stringValue=linked&&peerMac?@"只支持已配对的 Windows 电脑。":
+        linked&&!preview&&!macLockCompatible()?@"请将 Windows 端更新至 0.17 或更高版本。":
+        (remote||sending)?@"请结束互控，再用 Mac 本机键鼠修改。":
+        @"只允许锁屏前已连接的 Windows 使用键鼠。锁屏时暂停剪贴板。";
     connectionState.stringValue=confirming?@"等待确认":sending?@"正在控制对方":remote?@"对方控制中":
         linked&&peerIsLocked()?@"对方已锁屏":linked?@"已连接":sharing?@"等待连接":@"未共享";
     statusDot.textColor=linked?NSColor.systemGreenColor:sharing?NSColor.systemOrangeColor:NSColor.tertiaryLabelColor;
@@ -1213,36 +1276,41 @@ static NSString *flowOptionKey(int i){
     approve.hidden=deny.hidden=YES;
 
     tfHeading(page,@"共享选项",340);
-    TFGroup *options=tfGroup(page,366,212,@[@53,@106,@159]);
-    tfRow(options,@"双向剪贴板",6);
-    clipInfo=tfNote(options,@"",27);
-    clip=tfSwitch(options,@"双向剪贴板",27,self,@selector(changeClipboard:));
+    TFGroup *options=tfGroup(page,366,240,@[@48,@96,@144,@192]);
+    tfRow(options,@"双向剪贴板",4);
+    clipInfo=tfNote(options,@"",24);
+    clip=tfSwitch(options,@"双向剪贴板",24,self,@selector(changeClipboard:));
     clip.toolTip=@"首次需两端同意。复制的内容可能包含密码。文件夹与大小限制可在菜单栏的「剪贴板传输」中设置。";
-    cancelClip=tfButton(options,@"取消请求",NSMakeRect(TFContent-105,11,95,32),self,@selector(changeClipboard:));
+    cancelClip=tfButton(options,@"取消请求",NSMakeRect(TFContent-105,8,95,32),self,@selector(changeClipboard:));
     setClip(NO,0,@"连接后可同步文字、截图和文件。");
-    tfRow(options,@"仅用实体网卡",59);
-    adapterInfo=tfNote(options,@"",80);
-    networkCheck=tfSwitch(options,@"仅用实体网卡",80,self,@selector(networkMode:));
+    tfRow(options,@"仅用实体网卡",52);
+    adapterInfo=tfNote(options,@"",72);
+    networkCheck=tfSwitch(options,@"仅用实体网卡",72,self,@selector(networkMode:));
     networkCheck.state=(preview||hardwareMode())?NSControlStateValueOn:NSControlStateValueOff;
     networkCheck.toolTip=@"仅允许本机有线和 Wi-Fi，排除 VPN 和虚拟网卡。可在菜单栏的「连接网卡」中指定网卡。";
-    tfRow(options,@"允许对方唤醒本机",112);
-    tfNote(options,@"锁屏后，对方推向相接边缘可点亮屏幕。电脑仍会正常睡眠。",133);
-    wakeCheck=tfSwitch(options,@"允许对方唤醒本机",133,self,@selector(wakeMode:));
+    tfRow(options,@"允许对方唤醒本机",100);
+    tfNote(options,@"锁屏后，对方推向相接边缘可点亮屏幕。电脑仍会正常睡眠。",120);
+    wakeCheck=tfSwitch(options,@"允许对方唤醒本机",120,self,@selector(wakeMode:));
     wakeCheck.state=preview?[NSProcessInfo.processInfo.arguments containsObject:@"--wake-view"]:macWakeAllowed();
     wakeCheck.toolTip=@"只允许已配对的电脑在锁屏时请求亮屏。休眠或切换用户后不可用。";
-    tfRow(options,@"游戏模式",165);
-    tfText(options,@"全屏游戏时暂停穿屏和唤醒，切出后自动恢复。",NSMakeRect(16,186,TFContent-194,20),12,NSFontWeightRegular);
-    gameCheck=tfSwitch(options,@"游戏模式",186,self,@selector(toggleGameMode:));
+    tfRow(options,@"允许 Windows 控制锁屏界面",148);
+    lockInputNote=tfNote(options,@"",168);
+    lockInputCheck=tfSwitch(options,@"允许 Windows 控制锁屏界面",168,self,@selector(lockInputMode:));
+    lockInputCheck.state=preview?[NSProcessInfo.processInfo.arguments containsObject:@"--lock-input-view"]:macLockInputAllowed();
+    lockInputCheck.toolTip=@"仅限可信的配对电脑。密码由你在 Mac 登录框中输入。熄屏时还需允许唤醒，系统可能限制登录界面接收键鼠。";
+    tfRow(options,@"游戏模式",196);
+    tfText(options,@"全屏游戏时暂停穿屏和唤醒，切出后自动恢复。",NSMakeRect(16,216,TFContent-194,20),12,NSFontWeightRegular);
+    gameCheck=tfSwitch(options,@"游戏模式",216,self,@selector(toggleGameMode:));
     gameCheck.state=preview?[NSProcessInfo.processInfo.arguments containsObject:@"--game-view"]:macGameMode();
     gameCheck.toolTip=@"包括无边框全屏。自动识别不到时，可手动指定本机的游戏应用。";
-    NSButton *games=tfButton(options,@"指定游戏…",NSMakeRect(TFContent-187,170,105,32),self,@selector(manageGames:));
+    NSButton *games=tfButton(options,@"指定游戏…",NSMakeRect(TFContent-187,200,105,32),self,@selector(manageGames:));
     games.toolTip=@"添加或移除本机的游戏应用。名单保存在本机。";
-    TFGroup *key=[[TFGroup alloc] initWithFrame:NSMakeRect(2,595,39,23)];
+    TFGroup *key=[[TFGroup alloc] initWithFrame:NSMakeRect(2,TFHeight-45,39,23)];
     [page addSubview:key];
     NSTextField *text=tfText(key,@"F12",NSMakeRect(0,3,39,17),12,NSFontWeightMedium);
     text.alignment=NSTextAlignmentCenter;text.textColor=NSColor.labelColor;
-    tfText(page,@"快速返回本机",NSMakeRect(50,598,220,19),12,NSFontWeightRegular);
-    forget=tfButton(page,@"取消配对…",NSMakeRect(TFContent-108,590,112,32),self,@selector(unpair:));
+    tfText(page,@"快速返回本机",NSMakeRect(50,TFHeight-42,220,19),12,NSFontWeightRegular);
+    forget=tfButton(page,@"取消配对…",NSMakeRect(TFContent-108,TFHeight-50,112,32),self,@selector(unpair:));
     [self refreshConnection];
 }
 - (void)buildMouse {
@@ -1333,6 +1401,7 @@ static NSString *flowOptionKey(int i){
         [layoutChoice selectItemAtIndex:1];
         setClip(YES,1,@"正在双向同步文字、截图和文件");
         if([args containsObject:@"--wake-view"])wakeCheck.state=NSControlStateValueOn;
+        if([args containsObject:@"--lock-input-view"])lockInputCheck.state=NSControlStateValueOn;
         if(peerIsLocked())setClip(NO,0,@"对方已锁屏，解锁后恢复同步");
         showDirection();
     }
@@ -1366,6 +1435,8 @@ static NSString *flowOptionKey(int i){
         if(!pause||pause.enabled!=(mode!=2))exit(3);
         NSMenuItem *wake=[test itemWithTitle:@"允许对方唤醒本机"];
         if(!wake||wake.enabled!=wakeCheck.enabled||wake.state!=wakeCheck.state)exit(4);
+        NSMenuItem *input=[test itemWithTitle:@"允许 Windows 控制锁屏界面"];
+        if(!input||input.enabled!=lockInputCheck.enabled||input.state!=lockInputCheck.state)exit(6);
         NSMenuItem *game=[test itemWithTitle:@"游戏模式"];
         if(!game||game.state!=gameCheck.state||[test itemWithTitle:@"指定游戏"].submenu.numberOfItems<1)exit(5);
         if([test itemWithTitle:@"连接网卡"].submenu.numberOfItems<1 ||

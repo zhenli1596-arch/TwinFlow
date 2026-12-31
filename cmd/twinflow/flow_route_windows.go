@@ -185,7 +185,14 @@ func paintRoute() {
 	dc := win("BeginPaint", hwnd, uintptr(unsafe.Pointer(&ps)))
 	p := colors(ui.Dark)
 	c := newScene(routeWidth, routeHeight, ui.dpi, p.button)
-	c.text(0, 0, routeWidth, routeHeight, "控制中 · F12 返回", 12, 500, p.buttonText, true)
+	label := "控制中 · F12 返回"
+	if ui.LockInput {
+		label = "等待中 · F12 返回"
+		if connected != nil && connected.sending && !connected.lock.pending {
+			label = "Mac 锁屏 · F12 返回"
+		}
+	}
+	c.text(0, 0, routeWidth, routeHeight, label, 12, 500, p.buttonText, true)
 	paint(dc, c)
 	win("EndPaint", hwnd, uintptr(unsafe.Pointer(&ps)))
 }

@@ -25,6 +25,10 @@ const (
 	wakeStandby
 	wakeRequest
 	wakeReceipt
+	lockStandby
+	lockAccepted
+	lockPulse
+	lockEcho
 )
 
 type platform byte
@@ -89,7 +93,7 @@ type duplex struct {
 }
 
 func (d *duplex) local(p frame) {
-	if d.wake.peerLocked {
+	if d.wake.peerLocked && !d.wake.control {
 		return
 	}
 	switch p[0] {
@@ -235,7 +239,7 @@ func (d *duplex) commit(v alignment) error {
 	return nil
 }
 func (d *duplex) incomingFrame(p frame) error {
-	if d.wake.peerLocked {
+	if d.wake.peerLocked && !(d.wake.control && p[0] == returned) {
 		return nil
 	}
 	switch p[0] {

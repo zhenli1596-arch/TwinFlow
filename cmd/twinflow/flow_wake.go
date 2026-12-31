@@ -10,9 +10,8 @@ import (
 	"time"
 )
 
-// A lock can only downgrade an existing paired TLS session. There is no
-// listener, advertising, reconnect or input delivery on the locked computer.
-// Unlock always tears this session down and negotiates a fresh one.
+// Locking can only downgrade an existing paired TLS session. Wake alone
+// never grants input. Unlock always negotiates a fresh connection.
 const (
 	wakeCooldown = 10 * time.Second
 	pushWindow   = 350 * time.Millisecond
@@ -21,6 +20,7 @@ const (
 
 type wakeState struct {
 	supported, peerLocked bool
+	control               bool // Windows received an opt-in offer from a locked Mac.
 	start, last           time.Time
 	side                  edgeSide
 	distance              int
@@ -83,7 +83,7 @@ func (a *peerRun) requestDisplay(ctx context.Context, l *peerLink, at time.Time)
 	})
 }
 
-// The unlocked computer retains local edge detection, never remote control.
+// End any current visit before arming a new, deliberate edge push.
 func (d *duplex) peerStandby() bool {
 	if !d.wake.supported || !d.ready() || d.blockedLayout() {
 		return false
@@ -103,7 +103,7 @@ func (d *duplex) peerStandby() bool {
 
 // Use the same physical intersections as normal crossing. Arriving at the
 // edge (even at high speed) doesn't count until the user pushes again.
-func (d *duplex) tryWake(hit bool, x, y, dx, dy int, now time.Time) {
+func (d *duplex) tryWake(hit bool, x, y, dx, dy int, now time.Time) bool {
 	w := &d.wake
 	if !hit {
 		p := image.Pt(x, y).Add(d.here.primary().Min)
@@ -112,15 +112,15 @@ func (d *duplex) tryWake(hit bool, x, y, dx, dy int, now time.Time) {
 			w.latched = false
 			w.start = time.Time{}
 		}
-		return
+		return false
 	}
 	if w.latched || now.Sub(w.last) < wakeCooldown {
-		return
+		return false
 	}
 	side := d.path.entrySide
 	if w.start.IsZero() || w.side != side || now.Sub(w.start) > pushWindow {
 		w.start, w.side, w.distance = now, side, 0
-		return
+		return false
 	}
 	switch side {
 	case leftEdge:
@@ -135,8 +135,12 @@ func (d *duplex) tryWake(hit bool, x, y, dx, dy int, now time.Time) {
 	if w.distance >= pushDistance {
 		w.latched = true
 		if d.screen.inputReleased() {
+			if w.control {
+				return true
+			}
 			w.last = now
 			d.emit(frame{wakeRequest})
 		}
 	}
+	return false
 }

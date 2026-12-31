@@ -96,7 +96,12 @@ func (s *winScreen) pauseChanged() {
 	s.syncInput()
 	ui.Crossing = connected.control.mode()
 	ui.PeerLocked = connected.wake.peerLocked
+	ui.LockInput = connected.wake.control
+	ui.LockDeclined = connected.lock.declined
 	if ui.PeerLocked {
+		if active && ui.LockInput {
+			win("InvalidateRect", hwnd, 0, 0)
+		}
 		endDrag(false)
 		ui.Calibrating = false
 		ui.Plan = connected.arrangement

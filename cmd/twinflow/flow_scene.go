@@ -66,7 +66,7 @@ type panelState struct {
 	Crossing                                                             pauseMode
 	Adapter                                                              string
 	PhysicalOnly                                                         bool
-	AllowWake, PeerLocked                                                bool
+	AllowWake, PeerLocked, LockInput, LockDeclined                       bool
 	GameMode                                                             bool
 	Plan                                                                 arrangement
 	Calibrating, InvalidSize                                             bool
@@ -324,6 +324,9 @@ func (c *scene) layout(v panelState, dpi int) *scene {
 		}
 		if v.PeerLocked {
 			tip = "解锁前，键鼠留在本机"
+			if v.LockInput {
+				tip = "Mac 允许锁屏控制，剪贴板已暂停"
+			}
 		}
 		c.text(303, 189, 268, 21, tip, 12, 400, p.sub, false)
 	}
@@ -404,7 +407,13 @@ func (c *scene) layout(v panelState, dpi int) *scene {
 		hint = "游戏模式已生效。穿屏和唤醒已暂停，切出游戏后自动恢复。"
 	} else if v.Connected && v.PeerLocked {
 		hint = "向相接边缘继续推鼠标可点亮对方屏幕。解锁后恢复共享。"
-		if v.Crossing != crossingEnabled {
+		if v.LockInput && v.LockDeclined && v.Crossing == crossingEnabled {
+			hint = "Mac 未接受控制。请确认屏幕已亮、允许键鼠控制，再从屏幕内推向边缘。"
+		} else if v.LockInput && v.Crossing == crossingEnabled {
+			hint = "向相接边缘继续推鼠标可控制 Mac 锁屏。按 F12 返回。"
+		} else if v.LockInput {
+			hint = "Mac 已锁屏。恢复穿屏后可控制锁屏界面。"
+		} else if v.Crossing != crossingEnabled {
 			hint = "对方已锁屏。恢复穿屏后可请求亮屏。"
 		}
 	} else if v.Connected && v.Crossing == pausedHere {

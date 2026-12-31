@@ -161,6 +161,8 @@ func (d *duplex) routeAnchor() (int, int, bool) {
 
 func trayTip(v panelState, remote bool) string {
 	switch {
+	case v.Connected && remote && v.LockInput:
+		return "TwinFlow · Mac 锁屏 · F12 返回"
 	case v.Connected && remote:
 		return "TwinFlow · 正在控制对方 · F12 返回"
 	case v.Connected:
@@ -172,6 +174,12 @@ func trayTip(v panelState, remote bool) string {
 		}
 		if v.Crossing == pausedThere {
 			return "TwinFlow · 对方已暂停穿屏"
+		}
+		if v.PeerLocked && v.LockInput && v.LockDeclined {
+			return "TwinFlow · Mac 未接受控制，请检查屏幕和键鼠权限"
+		}
+		if v.PeerLocked && v.LockInput {
+			return "TwinFlow · 向相接边缘继续推鼠标可控制 Mac 锁屏"
 		}
 		if v.PeerLocked {
 			return "TwinFlow · 对方已锁屏 · 向相接边缘推鼠标可请求亮屏"

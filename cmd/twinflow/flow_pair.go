@@ -40,16 +40,17 @@ func roleFor(server bool) networkRole {
 }
 
 type bond struct {
-	Role      networkRole `json:",omitempty"`
-	Side      edgeSide    `json:",omitempty"`
-	Shift     int         `json:",omitempty"`
-	Sizes     calibration `json:",omitzero"`
-	Name      string
-	Address   string
-	Key       []byte
-	Clip      clipMode        `json:",omitempty"`
-	AllowWake bool            `json:",omitempty"`
-	Layouts   []layoutProfile `json:",omitempty"`
+	Role           networkRole `json:",omitempty"`
+	Side           edgeSide    `json:",omitempty"`
+	Shift          int         `json:",omitempty"`
+	Sizes          calibration `json:",omitzero"`
+	Name           string
+	Address        string
+	Key            []byte
+	Clip           clipMode        `json:",omitempty"`
+	AllowWake      bool            `json:",omitempty"`
+	AllowLockInput bool            `json:",omitempty"`
+	Layouts        []layoutProfile `json:",omitempty"`
 }
 
 func deviceName(s string) string {
@@ -273,9 +274,13 @@ func pairChannel(ctx context.Context, raw net.Conn, server bool, local string, a
 	return bond{Name: name, Key: material[4:], Role: roleFor(server)}, nil
 }
 
+// The v4 hello has no unused feature bits. Only advertise the extension
+// on the mutually authenticated control connection, never while pairing.
+const lockProtocol = "twinflow-control-4-lock"
+
 func linkTLS(key []byte, server bool) *tls.Config {
 	cfg := secure(key, server)
-	cfg.NextProtos = []string{"twinflow-control-4"}
+	cfg.NextProtos = []string{lockProtocol, "twinflow-control-4"}
 	return cfg
 }
 

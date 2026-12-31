@@ -19,13 +19,14 @@ type peerUI struct {
 	platform platform
 	// enqueue is called by workers. All callbacks except ask run on the
 	// desktop thread, and are invalidated when the user pauses sharing.
-	enqueue      func(func())
-	ask          confirmation
-	status       func(bond, string, bool)
-	online       func(bond, *duplex) desktop
-	offline      func()
-	clip         func(clipView)
-	lightDisplay func()
+	enqueue        func(func())
+	ask            confirmation
+	status         func(bond, string, bool)
+	online         func(bond, *duplex) desktop
+	offline        func()
+	clip           func(clipView)
+	lightDisplay   func()
+	allowLockInput func() bool
 }
 
 type peerRun struct {
@@ -42,6 +43,7 @@ type peerLink struct {
 	cancel  context.CancelFunc
 	quiesce func()
 	pairKey []byte
+	lock    lockVisit
 }
 
 var network *peerRun
@@ -63,6 +65,7 @@ func endLink() {
 		return
 	}
 	p := connected
+	p.lock.stop()
 	p.cancel()
 	p.stopGames()
 	_ = p.stop()
@@ -294,7 +297,7 @@ const pauseFeature = 32
 const wakeFeature = 64
 const sharedRTTFeature = 128
 
-type layoutSupport struct{ seamless, calibratable, screens, extended, origins, pause, wake, sharedRTT bool }
+type layoutSupport struct{ seamless, calibratable, screens, extended, origins, pause, wake, sharedRTT, lockInput bool }
 
 func greet(os platform, b bond, port int) frame {
 	f := frame{ready, 0, 0, 0, duplexProtocol, byte(os), byte(b.Side), byte(b.Role), layoutFeature | sizeFeature | screensFeature | streamFeature | originFeature | pauseFeature | wakeFeature | sharedRTTFeature}
@@ -378,6 +381,7 @@ func negotiatePeer(ctx context.Context, r connectionResult, server bool, os plat
 	support.origins = support.screens && other[8]&originFeature != 0
 	support.pause = other[8]&pauseFeature != 0
 	support.wake = seamless && other[8]&wakeFeature != 0
+	support.lockInput = support.wake && support.sharedRTT && os != peer && c.ConnectionState().NegotiatedProtocol == lockProtocol
 	if !support.calibratable || !b.Sizes.valid() {
 		b.Sizes = calibration{}
 	}
@@ -471,6 +475,7 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 		}
 	}
 	l := &peerLink{stream: stream, adapter: nic.label(), buttons: make(chan struct{}, 1), cancel: cancel, pairKey: rec.Key}
+	l.lock.supported = support.lockInput
 	l.quiesce = func() {
 		stopNormal()
 		c.SetReadDeadline(time.Time{})
@@ -538,8 +543,9 @@ func (a *peerRun) session(r connectionResult, server bool) error {
 	})
 	defer func() {
 		cancel()
-		a.ui(func() {
-			if connected == l {
+		// A locked receiver still needs to release held input on disconnect.
+		a.enqueue(func() {
+			if network == a && connected == l {
 				endLink()
 			}
 		})
@@ -566,13 +572,23 @@ func (a *peerRun) receiveControl(ctx context.Context, l *peerLink, c net.Conn, s
 	// One queued UI callback per burst. Drain a bounded batch to yield to
 	// local events. The last pop re-arms the empty-to-nonempty notification.
 	var drain func()
-	drain = a.guarded(func() {
+	drain = func() {
 		for range 32 {
 			f, ok, more := inbox.pop()
-			if !ok || connected != l || ctx.Err() != nil || stream.quieted() {
+			if !ok || network != a || connected != l || ctx.Err() != nil {
 				return
 			}
-			if l.incomingFrame(f) != nil {
+			// Frames queued before lock may be in this same batch. Never
+			// interpret an ordinary desktop event as a lock-screen event.
+			var err error
+			if stream.quieted() {
+				if stream.lockInput.Load() && lockFrame(f) {
+					err = a.lockedFrame(l, f)
+				}
+			} else if !a.parked.Load() {
+				err = l.incomingFrame(f)
+			}
+			if err != nil {
 				cancel()
 				return
 			}
@@ -581,20 +597,26 @@ func (a *peerRun) receiveControl(ctx context.Context, l *peerLink, c net.Conn, s
 			}
 		}
 		go a.enqueue(drain)
-	})
+	}
 	var lastWake time.Time
 	for {
 		f, e := stream.readControl(c)
 		if e != nil {
 			return e
 		}
-		if support.wake && f == (frame{wakeStandby}) {
+		offer := support.lockInput && a.platform == windowsOS && f == (frame{lockStandby})
+		if offer || (support.wake && f == (frame{wakeStandby})) {
 			if stream.quieted() {
 				return nil // both computers locked
 			}
+			stream.lockInput.Store(offer)
 			l.quiesce()
 			a.ui(func() {
 				if connected == l && ctx.Err() == nil {
+					if offer {
+						l.wake.control = true
+						l.emit = l.emitLocked
+					}
 					if !l.peerStandby() {
 						cancel()
 						return
@@ -604,7 +626,14 @@ func (a *peerRun) receiveControl(ctx context.Context, l *peerLink, c net.Conn, s
 			})
 			continue
 		}
-		if stream.quieted() {
+		if stream.quieted() && stream.lockInput.Load() {
+			if !lockFrame(f) {
+				continue
+			}
+			if (f[0] == lockTag|enter || f[0] == lockTag|enterAt) && !validAdapter() {
+				return errNoLAN
+			}
+		} else if stream.quieted() {
 			if a.parked.Load() {
 				// Leave margin for network jitter between two permitted pushes.
 				if support.wake && f == (frame{wakeRequest}) && time.Since(lastWake) >= wakeCooldown/2 {
@@ -618,8 +647,10 @@ func (a *peerRun) receiveControl(ctx context.Context, l *peerLink, c net.Conn, s
 				stream.receipt.Store(false)
 			}
 			continue
-		}
-		if f[0] == ping {
+		} else if f[0]&lockTag != 0 {
+			// An extension frame before standby is never a queued visit.
+			continue
+		} else if f[0] == ping {
 			if support.extended {
 				stream.heartbeat(f)
 			}

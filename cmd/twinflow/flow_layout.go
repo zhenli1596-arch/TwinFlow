@@ -264,8 +264,7 @@ func (d *duplex) crossing(armed *bool, x, y, dx, dy, w, h int) (int, bool) {
 		}
 	}
 	if d.wake.peerLocked {
-		d.tryWake(hit, x, y, dx, dy, time.Now())
-		return 0, false
+		return pos, d.tryWake(hit, x, y, dx, dy, time.Now())
 	}
 	return pos, hit
 }

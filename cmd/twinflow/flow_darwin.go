@@ -39,7 +39,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "CGEvent check failed:", int(result))
 			os.Exit(1)
 		}
-		fmt.Println("CGEvent OK: constant pointer speed, click, drag, wheel direction, trackpad bypass, four edges, negative display coordinates, cursor parking and return, Mac key translation, Ctrl/Win swap, copy/paste, key repeat, release and disconnect. No events posted.")
+		fmt.Println("CGEvent OK: constant pointer speed, click, drag, wheel direction, trackpad bypass, four edges, negative display coordinates, cursor parking and return, Mac key translation, Ctrl/Win swap, copy/paste, key repeat, release, disconnect and simulated lock transitions. No events posted.")
 		return
 	}
 	C.runApp()
@@ -60,6 +60,53 @@ func macParkWake() C.int {
 
 //export macStopParked
 func macStopParked() { stopParkedWake() }
+
+//export macParkLockInput
+func macParkLockInput() C.int {
+	if parkForLockInput() {
+		macState = inputs{}
+		return 1
+	}
+	return 0
+}
+
+//export macEndLockVisit
+func macEndLockVisit() {
+	if network != nil && network.parked.Load() {
+		localPointer(0, 0, true)
+	}
+}
+
+//export macResumeLockVisit
+func macResumeLockVisit() {
+	if network != nil && connected != nil {
+		network.resumeLockEntry(connected)
+	}
+}
+
+//export macLockInputAllowed
+func macLockInputAllowed() C.int {
+	if b, err := loadBond(); err == nil && len(b.Key) != 0 && b.AllowLockInput {
+		return 1
+	}
+	return 0
+}
+
+//export macSetLockInput
+func macSetLockInput(on C.int) C.int {
+	if setAllowLockInput(on != 0) == nil {
+		return 1
+	}
+	return 0
+}
+
+//export macLockCompatible
+func macLockCompatible() C.int {
+	if connected != nil && connected.lock.supported {
+		return 1
+	}
+	return 0
+}
 
 //export macPeerLocked
 func macPeerLocked() C.int {
@@ -156,7 +203,8 @@ func startShare(id C.int, addr *C.char) {
 	q.status(msg)
 	startNetwork(peerUI{
 		platform: macOS, enqueue: macUI, ask: q.confirm,
-		lightDisplay: func() { C.lightLockedDisplay() },
+		lightDisplay:   func() { C.lightLockedDisplay() },
+		allowLockInput: func() bool { return C.acceptLockInput() != 0 },
 		status: func(b bond, msg string, finished bool) {
 			if finished {
 				message := C.CString(msg)
@@ -257,7 +305,9 @@ func quartzPoint(x, y int) uint64 {
 	return uint64(uint32(x)) | uint64(uint32(y))<<32
 }
 func (q quartz) enter(l landing) error {
-	signalClipboard()
+	if network == nil || !network.parked.Load() {
+		signalClipboard()
+	}
 	if l.absolute != nil {
 		return q.post(9, quartzPoint(l.absolute.pixels()))
 	}
@@ -286,13 +336,18 @@ var macCopyHeld bool
 
 func (q quartz) reset() error {
 	macCopyHeld = false
-	signalClipboard()
+	if network == nil || !network.parked.Load() {
+		signalClipboard()
+	}
 	return q.post(0, 0)
 }
 func (q quartz) report(key bool, b []byte) error {
 	var a [8]byte
 	copy(a[:], b)
 	if key {
+		if network != nil && network.parked.Load() {
+			return q.post(4, le.Uint64(a[:]))
+		}
 		// An already forwarded Ctrl/Command+C or X may change the
 		// pasteboard. Ignore the repeated held-key confirmations.
 		copyDown := a[0]&0x99 != 0 && (bytes.IndexByte(a[2:], 6) >= 0 || bytes.IndexByte(a[2:], 27) >= 0)
@@ -331,7 +386,7 @@ func macLocalPointer(dx, dy, down C.int) {
 //export macMotion
 func macMotion(x, y *C.int, dx, dy, w, h C.int, arm *C.int) C.int {
 	d := connected
-	if d == nil || d.sending || d.receiving {
+	if d == nil || d.sending || d.receiving || network.parked.Load() {
 		return -1
 	}
 	armed := *arm != 0
@@ -356,7 +411,7 @@ func macMotion(x, y *C.int, dx, dy, w, h C.int, arm *C.int) C.int {
 //export macForward
 func macForward(kind, a, b C.int) {
 	l := connected
-	if l == nil {
+	if l == nil || network.parked.Load() {
 		return
 	}
 	var f frame
